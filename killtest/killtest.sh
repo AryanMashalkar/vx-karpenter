@@ -54,6 +54,7 @@ d=$(disk vxk-server)
 SERVER=$(MEM=2G start vxk-server "$d" server)
 until_ok 300 k get node vxk-server
 until_ok 300 node_ready vxk-server
+until_ok 120 k get serviceaccount default
 say "server ready"
 pod_on vxk-server anchor
 until_ok 180 pod_running anchor
