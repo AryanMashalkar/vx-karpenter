@@ -3,11 +3,14 @@ package pods
 import (
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/virtual-kubelet/virtual-kubelet/node/api"
 
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
 )
@@ -16,6 +19,15 @@ type fake struct {
 	ran     []virtax.Workload
 	states  []virtax.State
 	deleted []string
+	exit    *int32
+	logs    string
+}
+
+func (f *fake) Exit(context.Context, string) (int32, bool, error) {
+	if f.exit == nil {
+		return 0, false, nil
+	}
+	return *f.exit, true, nil
 }
 
 func (f *fake) Run(_ context.Context, w virtax.Workload) error { f.ran = append(f.ran, w); return nil }
@@ -25,7 +37,7 @@ func (f *fake) Delete(_ context.Context, n string) error {
 	return nil
 }
 func (f *fake) Logs(context.Context, string, bool, int) (io.ReadCloser, error) {
-	return nil, virtax.ErrNotFound
+	return io.NopCloser(strings.NewReader(f.logs)), nil
 }
 
 func pod() *corev1.Pod {
@@ -123,5 +135,47 @@ func TestMachinesLeftByAnEarlierRunAreListed(t *testing.T) {
 	all, err := p.GetPods(context.Background())
 	if err != nil || len(all) != 1 || all[0].Name != "old" || all[0].Namespace != "default" || all[0].UID != "1" {
 		t.Fatalf("%v %v", all, err)
+	}
+}
+
+func TestAFinishedJobReportsItsCodeKeepsItsLogsAndFreesItsMachine(t *testing.T) {
+	p, f, told := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	told()
+	f.states = []virtax.State{{Name: "default-web-0b1c2d3e", Running: true}}
+	f.exit, f.logs = new(int32(3)), "hello\n"
+	p.Sync(ctx)
+	got := told()
+	if got == nil || got.Status.Phase != corev1.PodFailed || got.Status.ContainerStatuses[0].State.Terminated.ExitCode != 3 {
+		t.Fatalf("%+v", got)
+	}
+	if len(f.deleted) != 1 {
+		t.Fatalf("machine not freed: %v", f.deleted)
+	}
+	f.logs = ""
+	r, err := p.GetContainerLogs(ctx, "default", "web", "c", api.ContainerLogOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := io.ReadAll(r); string(all) != "hello\n" {
+		t.Fatalf("logs %q", all)
+	}
+	p.Sync(ctx)
+	if told() != nil {
+		t.Fatal("told again after it finished")
+	}
+}
+
+func TestAMachineThatStoppedWithoutACodeIsNotCalledASuccess(t *testing.T) {
+	p, f, told := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	told()
+	f.states = []virtax.State{{Name: "default-web-0b1c2d3e", Ended: true, NoCode: true}}
+	p.Sync(ctx)
+	got := told()
+	if got == nil || got.Status.Phase != corev1.PodFailed || got.Status.ContainerStatuses[0].State.Terminated.Reason != "ExitCodeUnknown" {
+		t.Fatalf("%+v", got)
 	}
 }

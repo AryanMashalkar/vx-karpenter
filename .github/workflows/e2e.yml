@@ -3,7 +3,7 @@ name: e2e
 on:
   workflow_dispatch:
   push:
-    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/**", "killtest/node.sh", "go.mod", ".github/workflows/e2e.yml"]
+    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/e2e.sh", "e2e/lib.sh", "killtest/node.sh", "go.mod", ".github/workflows/e2e.yml"]
 permissions:
   contents: read
 concurrency:

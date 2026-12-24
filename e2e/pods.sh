@@ -52,14 +52,21 @@ pod ends Never <<'YAML'
       args: ['echo "hello $WHO"; [ "$WHO" = judges ] && exit 3; exit 1']
       env: [{name: WHO, value: judges}]
 YAML
-# Probe: what virtax says of a machine whose command has ended.
-sleep 30
-ENDS=$(vx machine list --json | jq -r '.machines[] | select(.labels.pod == "ends") | .id')
-echo "PROBE get:"; vx machine get "$ENDS" --json | jq -c . || true
-echo "PROBE logs:"; vx machine logs "$ENDS" || true
-echo "PROBE pod:"; field ends .status; echo
-echo "PROBE help:"; vx machine --help || true
-echo "PROBE events:"; vx events --help || true
+until_ok 300 phase ends Failed
+code=$(field ends '.status.containerStatuses[0].state.terminated.exitCode')
+[[ $code == 3 ]] || { say "FAILED: exit code $code, wanted 3"; exit 1; }
+say "command, args, env and exit code carried over (exit 3)"
+[[ $(machines) == 1 ]] || { say "FAILED: $(machines) machines, the finished job's should be freed"; exit 1; }
+say "the finished job's machine is freed"
+
+t=$(now)
+pod works Never <<'YAML'
+    - name: works
+      image: docker.io/library/busybox:1.37
+      command: [sh, -c, "echo done"]
+YAML
+until_ok 300 phase works Succeeded
+say "a job that succeeds: Succeeded after $(since "$t") s"
 
 t=$(now)
 pod web2 Always <<'YAML'
@@ -70,7 +77,7 @@ until_ok 300 phase web2 Running
 say "second nginx pod, image already on the cluster: $(since "$t") s"
 
 t=$(now)
-kubectl delete pod web web2 ends --wait=true --timeout=120s >/dev/null
+kubectl delete pod web web2 ends works --wait=true --timeout=120s >/dev/null
 gone() { [[ $(machines) == 0 && $(vx disk list --json | jq '[.disks[] | select(.labels["vx-kubelet"] == "e2e")] | length') == 0 ]]; }
 until_ok 60 gone
 say "pods deleted, their machines and disks removed: $(since "$t") s"

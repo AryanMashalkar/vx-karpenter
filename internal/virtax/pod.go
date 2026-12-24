@@ -5,10 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	cluster "github.com/AryanMashalkar/vx-karpenter/internal/pb/cluster"
 	diskpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/disk"
+	fspb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/fs"
 	insidepb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/inside"
 	cmachine "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/machine"
 	machine "github.com/AryanMashalkar/vx-karpenter/internal/pb/machine"
@@ -40,6 +46,12 @@ type Workload struct {
 	Labels        map[string]string
 }
 
+// Wrapped says the workload's command is run by a shell that keeps its exit code: virtax does not report how a
+// machine's program ended. It needs the command to be said and the image to have /bin/sh.
+func (w Workload) Wrapped() bool { return w.Restart != Always && len(w.Command) > 0 }
+
+const exitFile = "/tmp/.vx-exit"
+
 // State is what virtax says of a pod's machine.
 type State struct {
 	Name    string
@@ -49,8 +61,10 @@ type State struct {
 	Ended    bool
 	ExitCode int32
 	Signal   string
-	Waiting  string
-	Address  string
+	// NoCode says the machine stopped and virtax did not say how its program ended.
+	NoCode  bool
+	Waiting string
+	Address string
 }
 
 // Run makes a machine that runs the workload from its image. It may be called again with the same name.
@@ -72,6 +86,16 @@ func (c *Client) Run(ctx context.Context, w Workload) error {
 		OnFailure: machine.WhenItEnds_WHEN_IT_ENDS_RESTART_ON_FAILURE,
 	}[w.Restart]
 	run := &machine.Run{Command: w.Command, Args: w.Args, WhenItEnds: &when}
+	if w.Wrapped() {
+		script := `"$@"; echo $? >` + exitFile
+		if w.Restart == OnFailure {
+			script = `until "$@"; do sleep 1; done; echo 0 >` + exitFile
+		}
+		// The machine stays up after the program, until the code has been read.
+		script = "mkdir -p /tmp; " + script + "; exec sleep 2147483647"
+		run.Command, run.Args = []string{"/bin/sh", "-c", script, "vx"}, append(slices.Clone(w.Command), w.Args...)
+		when = machine.WhenItEnds_WHEN_IT_ENDS_STOP
+	}
 	if w.Workdir != "" {
 		run.Workdir = &w.Workdir
 	}
@@ -146,6 +170,10 @@ func (c *Client) States(ctx context.Context) ([]State, error) {
 				s.Ended, s.ExitCode = true, e.Code
 			case *cluster.Placed_Signal:
 				s.Ended, s.Signal = true, e.Signal
+			default:
+				if p.GetWanted() == machine.Phase_PHASE_STOPPED {
+					s.Ended, s.NoCode = true, true
+				}
 			}
 		}
 		for _, d := range p.GetShape().GetDevices() {
@@ -198,4 +226,42 @@ func (c *Client) Logs(ctx context.Context, name string, follow bool, tail int) (
 		}
 	}()
 	return r, nil
+}
+
+// Exit reads the exit code a wrapped command has left, once it has one.
+func (c *Client) Exit(ctx context.Context, name string) (int32, bool, error) {
+	id, err := c.pod(ctx, name)
+	if err != nil {
+		return 0, false, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := c.files.Read(ctx, &fspb.ReadRequest{Machine: id, Path: []byte(exitFile)})
+	if err != nil {
+		return 0, false, err
+	}
+	var content []byte
+	for {
+		r, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if code := status.Code(err); code == codes.NotFound || code == codes.FailedPrecondition {
+			return 0, false, nil
+		}
+		if err != nil {
+			return 0, false, fmt.Errorf("reading the exit code of %s: %w", name, err)
+		}
+		content = append(content, r.GetBytes()...)
+	}
+	// The newline says the whole number is there.
+	text, whole := strings.CutSuffix(string(content), "\n")
+	if !whole {
+		return 0, false, nil
+	}
+	code, err := strconv.ParseInt(text, 10, 32)
+	if err != nil {
+		return 0, false, fmt.Errorf("exit code of %s: %w", name, err)
+	}
+	return int32(code), true, nil
 }

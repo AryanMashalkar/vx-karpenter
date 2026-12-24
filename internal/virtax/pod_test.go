@@ -4,14 +4,18 @@ import (
 	"context"
 	"io"
 	"net"
+	"slices"
 	"testing"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	cluster "github.com/AryanMashalkar/vx-karpenter/internal/pb/cluster"
 	diskpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/disk"
+	fspb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/fs"
 	insidepb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/inside"
 	cmachine "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/machine"
 	machine "github.com/AryanMashalkar/vx-karpenter/internal/pb/machine"
@@ -57,12 +61,30 @@ func (podInside) Logs(_ *insidepb.LogsRequest, s grpc.ServerStreamingServer[insi
 	return s.Send(&insidepb.Line{Line: "two"})
 }
 
-func dialPods(t *testing.T, d *podDisks, m *podMachines) *Client {
+// The exit file is there once the fake holds something for it.
+type podFs struct {
+	fspb.UnimplementedFsServer
+	exit *string
+}
+
+func (f podFs) Read(_ *fspb.ReadRequest, s grpc.ServerStreamingServer[fspb.Read]) error {
+	if f.exit == nil || *f.exit == "" {
+		return status.Error(codes.NotFound, "no such file")
+	}
+	return s.Send(&fspb.Read{Read: &fspb.Read_Bytes{Bytes: []byte(*f.exit)}})
+}
+
+func dialPods(t *testing.T, d *podDisks, m *podMachines, exit ...*string) *Client {
 	lis := bufconn.Listen(1 << 20)
 	s := grpc.NewServer()
 	diskpb.RegisterDiskServer(s, d)
 	cmachine.RegisterMachineServer(s, m)
 	insidepb.RegisterInsideServer(s, podInside{})
+	files := podFs{}
+	if len(exit) > 0 {
+		files.exit = exit[0]
+	}
+	fspb.RegisterFsServer(s, files)
 	go s.Serve(lis)
 	t.Cleanup(s.Stop)
 	conn, err := grpc.NewClient("passthrough:///x", grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -124,5 +146,39 @@ func TestLogsJoinsTheLines(t *testing.T) {
 	all, _ := io.ReadAll(r)
 	if string(all) != "one\ntwo\n" {
 		t.Fatalf("%q", all)
+	}
+}
+
+func TestAJobsCommandIsWrappedToKeepItsExitCode(t *testing.T) {
+	m := &podMachines{}
+	err := dialPods(t, &podDisks{}, m).Run(context.Background(), Workload{Name: "j", Image: "busybox",
+		Command: []string{"sh", "-c"}, Args: []string{"exit 3"}, CPUs: 1, Memory: 256 << 20, Restart: Never, Network: "n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := m.created.GetStart().GetOci().GetInside().GetRun()
+	got := append(run.GetCommand(), run.GetArgs()...)
+	if got[0] != "/bin/sh" || !slices.Equal(got[len(got)-3:], []string{"sh", "-c", "exit 3"}) {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestExitReadsTheCodeOnceItIsWritten(t *testing.T) {
+	file := ""
+	c := dialPods(t, &podDisks{}, &podMachines{listed: []*cluster.Placed{{Id: "mch_1", Name: "j"}}}, &file)
+	if _, done, err := c.Exit(context.Background(), "j"); done || err != nil {
+		t.Fatalf("before: done %v, %v", done, err)
+	}
+	file = "3\n"
+	if code, done, err := c.Exit(context.Background(), "j"); code != 3 || !done || err != nil {
+		t.Fatalf("after: %d %v %v", code, done, err)
+	}
+}
+
+func TestAStoppedMachineNobodyWantsRunningHasEndedWithoutACode(t *testing.T) {
+	m := &podMachines{listed: []*cluster.Placed{{Name: "gone", Phase: machine.Phase_PHASE_STOPPED, Wanted: machine.Phase_PHASE_STOPPED}}}
+	got, err := dialPods(t, &podDisks{}, m).States(context.Background())
+	if err != nil || !got[0].Ended || !got[0].NoCode {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

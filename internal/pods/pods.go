@@ -27,6 +27,7 @@ type Machines interface {
 	Run(context.Context, virtax.Workload) error
 	States(context.Context) ([]virtax.State, error)
 	Delete(ctx context.Context, name string) error
+	Exit(ctx context.Context, name string) (code int32, done bool, err error)
 	Logs(ctx context.Context, name string, follow bool, tail int) (io.ReadCloser, error)
 }
 
@@ -46,12 +47,13 @@ type Provider struct {
 
 	mu     sync.Mutex
 	pods   map[string]*corev1.Pod // by namespace/name
+	logs   map[string]string      // of finished pods, whose machines are gone
 	notify func(*corev1.Pod)
 }
 
 // New gives a provider whose pod machines join the network.
 func New(machines Machines, network string) *Provider {
-	return &Provider{machines: machines, network: network, pods: map[string]*corev1.Pod{}, notify: func(*corev1.Pod) {}}
+	return &Provider{machines: machines, network: network, pods: map[string]*corev1.Pod{}, logs: map[string]string{}, notify: func(*corev1.Pod) {}}
 }
 
 // MachineName is what the machine of a pod is called.
@@ -144,18 +146,23 @@ func (p *Provider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
 		pod = known
 	}
 	delete(p.pods, k)
+	delete(p.logs, k)
 	p.mu.Unlock()
 	pod = pod.DeepCopy()
-	if pod.Status.Phase != corev1.PodSucceeded {
+	if !finished(pod) {
 		pod.Status.Phase = corev1.PodFailed
-	}
-	pod.Status.ContainerStatuses = nil
-	for _, c := range pod.Spec.Containers {
-		pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{Name: c.Name, Image: c.Image,
-			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Deleted"}}})
+		pod.Status.ContainerStatuses = nil
+		for _, c := range pod.Spec.Containers {
+			pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{Name: c.Name, Image: c.Image,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Deleted"}}})
+		}
 	}
 	p.tell(pod)
 	return nil
+}
+
+func finished(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 }
 
 func (p *Provider) tell(pod *corev1.Pod) {
@@ -225,22 +232,69 @@ func (p *Provider) Sync(ctx context.Context) error {
 	for _, s := range states {
 		by[s.Name] = s
 	}
-	var changed []*corev1.Pod
+	var live []*corev1.Pod
 	p.mu.Lock()
 	for _, pod := range p.pods {
+		if !finished(pod) {
+			live = append(live, pod.DeepCopy())
+		}
+	}
+	p.mu.Unlock()
+	var failures []error
+	for _, pod := range live {
 		s, ok := by[MachineName(pod)]
 		if !ok {
 			continue
 		}
-		if now := status(pod, s); !equality.Semantic.DeepEqual(now, pod.Status) {
-			pod.Status = now
-			changed = append(changed, pod.DeepCopy())
+		if err := p.update(ctx, pod, s); err != nil {
+			failures = append(failures, err)
 		}
 	}
-	p.mu.Unlock()
-	for _, pod := range changed {
-		p.tell(pod)
+	return errors.Join(failures...)
+}
+
+// update gives the pod the status of its machine. A job that is done also has its logs kept and its machine freed.
+func (p *Provider) update(ctx context.Context, pod *corev1.Pod, s virtax.State) error {
+	name, k := MachineName(pod), key(pod.Namespace, pod.Name)
+	var log []byte
+	done := false
+	if s.Running && workload(pod, p.network).Wrapped() {
+		code, exited, err := p.machines.Exit(ctx, name)
+		if err != nil {
+			return err
+		}
+		if exited {
+			r, err := p.machines.Logs(ctx, name, false, 0)
+			if err != nil {
+				return err
+			}
+			log, err = io.ReadAll(r)
+			r.Close()
+			if err != nil {
+				return err
+			}
+			if err := p.machines.Delete(ctx, name); err != nil && !errors.Is(err, virtax.ErrNotFound) {
+				return err
+			}
+			s, done = virtax.State{Ended: true, ExitCode: code, Address: s.Address}, true
+		}
 	}
+	now := status(pod, s)
+	if equality.Semantic.DeepEqual(now, pod.Status) {
+		return nil
+	}
+	pod.Status = now
+	p.mu.Lock()
+	if _, still := p.pods[k]; !still { // deleted meanwhile
+		p.mu.Unlock()
+		return nil
+	}
+	p.pods[k] = pod.DeepCopy()
+	if done {
+		p.logs[k] = string(log)
+	}
+	p.mu.Unlock()
+	p.tell(pod)
 	return nil
 }
 
@@ -273,6 +327,10 @@ func status(pod *corev1.Pod, s virtax.State) corev1.PodStatus {
 		if s.ExitCode != 0 || s.Signal != "" {
 			out.Phase, reason = corev1.PodFailed, "Error"
 		}
+		if s.NoCode {
+			out.Phase, reason = corev1.PodFailed, "ExitCodeUnknown"
+			s.ExitCode, s.Signal = 255, "virtax does not report how a machine's program ended"
+		}
 		if container.State.Terminated = before.Terminated; container.State.Terminated == nil {
 			container.State.Terminated = &corev1.ContainerStateTerminated{ExitCode: s.ExitCode, Reason: reason, Message: s.Signal, FinishedAt: metav1.Now()}
 		}
@@ -299,6 +357,12 @@ func (p *Provider) GetContainerLogs(ctx context.Context, namespace, name, _ stri
 	pod, err := p.GetPod(ctx, namespace, name)
 	if err != nil {
 		return nil, err
+	}
+	p.mu.Lock()
+	kept, ok := p.logs[key(namespace, name)]
+	p.mu.Unlock()
+	if ok {
+		return io.NopCloser(strings.NewReader(kept)), nil
 	}
 	return p.machines.Logs(ctx, MachineName(pod), opts.Follow, opts.Tail)
 }
