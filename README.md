@@ -29,7 +29,7 @@ and each new node is handed its own, which expires after 10 minutes.
 
 ## Not done yet
 
-- The controller has only been run outside the cluster; there is no in-cluster install.
+- The autoscaler has only been run outside the cluster; the in-cluster install below is for `vx-kubelet`.
 - Making the point is a script's steps (`e2e/e2e.sh`), not a command of its own.
 - One node shape per point. x86-64 only.
 
@@ -40,11 +40,36 @@ and each new node is handed its own, which expires after 10 minutes.
 
 ## Pods as virtax machines (`cmd/vx-kubelet`)
 
-A virtual kubelet: a node named `virtax` on which every pod is a virtax machine booted from its OCI image. The same
+A virtual kubelet: a node named `virtax` on which every pod is a virtax machine booted from its OCI image.
+`kubectl logs` and `kubectl exec` work on those pods. The same
 program gives Services of type LoadBalancer a public port of virtax (which sends to the Service's NodePort on a node),
 and is a CSI driver whose volumes are virtax disks.
 
-End to end on a one-server virtax cluster on a GitHub runner, 24 December 2026, one run (`e2e/pods.sh`):
+### Install
+
+The image is not published, so build it and push it somewhere your cluster can pull from, then set it in
+`deploy/install.yaml`.
+
+```
+docker build -t REGISTRY/vx-kubelet . && docker push REGISTRY/vx-kubelet
+kubectl create namespace vx-system
+kubectl create secret generic virtax -n vx-system --from-literal=api=HOST:7400 \
+  --from-literal=key=API_KEY --from-literal=network=NETWORK_ID
+kubectl apply -f deploy/install.yaml -f deploy/storage.yaml
+```
+
+`NETWORK_ID` is the virtax network your cluster's nodes are on. If `api` is `https://name` behind a certificate of
+virtax's own, add `--from-file=ca=ca.pem` to the secret. On k3s, start the server with
+`--egress-selector-mode=disabled`, or `kubectl logs` and `kubectl exec` answer 502.
+
+### What was run
+
+On a one-server virtax cluster on a GitHub runner, 24 December 2026.
+
+Installed inside the cluster, as above (`e2e/install.sh`): the virtual node was ready after 4.8 s; `kubectl logs`,
+`kubectl exec` (with input and exit code), a finished job's logs, a volume claim and a LoadBalancer all worked.
+
+Timings, one run with the program outside the cluster (`e2e/pods.sh`):
 
 | What | Result |
 |---|---|
@@ -61,7 +86,7 @@ End to end on a one-server virtax cluster on a GitHub runner, 24 December 2026, 
 
 - One container a pod; no init containers or probes. The only volumes are claims (ReadWriteOnce, whole, writable).
 - Volumes are mounted in pod machines only, not in pods of ordinary nodes; no snapshots or resizing.
-- `kubectl logs` needs the program to run where the API server can reach it (not done yet); `kubectl exec` is not built.
+- `kubectl attach`, `kubectl port-forward` and pod metrics are not built.
 - virtax does not report how a machine's program ended, so a job's command is run by `/bin/sh`, which keeps the
   exit code. A job that gives no command, or whose image has no shell, is reported Failed (ExitCodeUnknown).
 - Pods cannot reach ClusterIP Services: there is no kube-proxy inside their machines.
