@@ -175,10 +175,7 @@ func (c *Client) bootDisk(ctx context.Context, name, point string, labels map[st
 		}
 		id = d.GetId()
 	}
-	if _, err := c.disks.Ready(ctx, &diskpb.ReadyRequest{Disk: id}); err != nil {
-		return "", fmt.Errorf("waiting for disk %s: %w", id, err)
-	}
-	return id, nil
+	return id, c.ready(ctx, id)
 }
 
 // Get finds this program's machine of that name.

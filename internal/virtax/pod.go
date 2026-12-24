@@ -145,10 +145,26 @@ func (c *Client) imageDisk(ctx context.Context, w Workload, labels map[string]st
 		}
 		id = d.GetId()
 	}
-	if _, err := c.disks.Ready(ctx, &diskpb.ReadyRequest{Disk: id}); err != nil {
-		return "", fmt.Errorf("waiting for disk %s: %w", id, err)
+	return id, c.ready(ctx, id)
+}
+
+// ready waits for the disk. virtax answers also for one it could not make: that one is removed, so that the next
+// try makes it anew.
+func (c *Client) ready(ctx context.Context, id string) error {
+	d, err := c.disks.Ready(ctx, &diskpb.ReadyRequest{Disk: id})
+	if err != nil {
+		return fmt.Errorf("waiting for disk %s: %w", id, err)
 	}
-	return id, nil
+	if d.Failed != nil {
+		if err := c.DeleteVolume(ctx, id); err != nil {
+			return fmt.Errorf("disk %s failed (%s): %w", id, d.GetFailed(), err)
+		}
+		return fmt.Errorf("disk %s could not be made: %s", id, d.GetFailed())
+	}
+	if !d.GetReady() {
+		return fmt.Errorf("disk %s is not ready", id)
+	}
+	return nil
 }
 
 // pod finds the machine of the pod of that name.
@@ -287,17 +303,20 @@ func (c *Client) CreateVolume(ctx context.Context, name string, size uint64) (st
 	if err != nil {
 		return "", fmt.Errorf("listing disks: %w", err)
 	}
+	var id string
 	if len(list.GetDisks()) > 0 {
-		return list.GetDisks()[0].GetId(), nil
+		id = list.GetDisks()[0].GetId()
+	} else {
+		d, err := c.disks.Create(ctx, &diskpb.CreateRequest{Size: size, Described: &machine.Described{Name: &name, Labels: &machine.Labels{Labels: labels}}})
+		if err != nil {
+			return "", fmt.Errorf("creating disk %s: %w", name, err)
+		}
+		id = d.GetId()
 	}
-	d, err := c.disks.Create(ctx, &diskpb.CreateRequest{Size: size, Described: &machine.Described{Name: &name, Labels: &machine.Labels{Labels: labels}}})
-	if err != nil {
-		return "", fmt.Errorf("creating disk %s: %w", name, err)
+	if err := c.ready(ctx, id); err != nil {
+		return "", err
 	}
-	if _, err := c.disks.Ready(ctx, &diskpb.ReadyRequest{Disk: d.GetId()}); err != nil {
-		return "", fmt.Errorf("waiting for disk %s: %w", d.GetId(), err)
-	}
-	return d.GetId(), nil
+	return id, nil
 }
 
 // DeleteVolume removes the disk. A disk that is not there is removed.

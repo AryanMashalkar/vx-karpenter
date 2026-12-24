@@ -27,6 +27,8 @@ type podDisks struct {
 	owner    string
 	created  []*diskpb.CreateRequest
 	existing []*machine.Disk
+	failed   string // why the disk could not be made, if it could not
+	removed  []string
 }
 
 func (d *podDisks) List(context.Context, *diskpb.ListRequest) (*diskpb.ListAnswer, error) {
@@ -36,8 +38,16 @@ func (d *podDisks) FromImage(_ context.Context, r *diskpb.FromImageRequest) (*ma
 	d.image, d.owner = r.GetImage(), r.GetDescribed().GetLabels().GetLabels()[PodOwner]
 	return &machine.Disk{Id: "dsk_1"}, nil
 }
-func (d *podDisks) Ready(context.Context, *diskpb.ReadyRequest) (*machine.Disk, error) {
-	return &machine.Disk{Id: "dsk_1"}, nil
+func (d *podDisks) Ready(_ context.Context, r *diskpb.ReadyRequest) (*machine.Disk, error) {
+	if d.failed != "" {
+		return &machine.Disk{Id: r.GetDisk(), Failed: &d.failed}, nil
+	}
+	return &machine.Disk{Id: r.GetDisk(), Ready: true}, nil
+}
+func (d *podDisks) Remove(_ context.Context, r *diskpb.RemoveRequest) (*diskpb.RemoveAnswer, error) {
+	d.removed = append(d.removed, r.GetDisk())
+	d.existing = nil
+	return &diskpb.RemoveAnswer{}, nil
 }
 
 type podMachines struct {
@@ -238,3 +248,21 @@ func TestAPodIsAskedToStopSoThatItsDataIsWritten(t *testing.T) {
 }
 
 func machines(name string) []*cluster.Placed { return []*cluster.Placed{{Id: "mch_1", Name: name}} }
+
+func TestAFailedDiskIsRemovedAndNeverUsed(t *testing.T) {
+	ctx := context.Background()
+	d, m := &podDisks{failed: "no such image"}, &podMachines{}
+	c := dialPods(t, d, m)
+	work := Workload{Name: "p", Image: "x", CPUs: 1, Memory: 256 << 20, Restart: Always, Network: "n"}
+	// Made now, and found from an earlier try.
+	for _, existing := range [][]*machine.Disk{nil, {{Id: "dsk_old"}}} {
+		d.existing, d.removed = existing, nil
+		if err := c.Run(ctx, work); err == nil || m.created != nil || len(d.removed) != 1 {
+			t.Fatalf("err %v, machine %v, removed %v", err, m.created, d.removed)
+		}
+		d.existing, d.removed = existing, nil
+		if id, err := c.CreateVolume(ctx, "pvc-1", 1<<30); err == nil || len(d.removed) != 1 {
+			t.Fatalf("volume %q, removed %v", id, d.removed)
+		}
+	}
+}
