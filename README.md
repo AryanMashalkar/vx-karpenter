@@ -1,13 +1,25 @@
 # vx-karpenter
 
-Kubernetes nodes restored from virtax points. Built during the virtax holiday hackathon (21 December 2026 to 2 January 2027).
+A Karpenter provider for virtax: Kubernetes nodes are restored from a point, a snapshot of a node that waits to join.
+Built during the virtax holiday hackathon (21 December 2026 to 2 January 2027).
 
-State: the make-or-break test passes (`killtest/`, run by `.github/workflows/killtest.yml`). No autoscaler code yet.
+## What has been run
 
-| On one GitHub-hosted runner, 24 December 2026 | Cold node | Node restored from a point (3 forks) |
-|---|---|---|
-| Node Ready | 9.4 s | 4.8 to 4.9 s |
-| Pod Running | 25.6 s | 6.7 to 6.9 s |
+On one GitHub-hosted runner with a one-server virtax cluster, 24 December 2026 (`e2e/e2e.sh`, one run):
 
-The pod figures are not like for like: the restored node already holds the pod's image, the cold node pulls it.
-An earlier run measured the cold node at 12.7 s and 32.2 s.
+- 2 pending pods to 2 Running on 2 new nodes: **15.2 s**, from creating the Deployment.
+- Scaled to 0: both nodes and their machines removed after 76 s.
+
+The make-or-break test (`killtest/`) compares one node: Ready 4.9 s restored against 9.4 s cold.
+The restored node already holds the pod's image and the cold one pulls it, so pod start times are not like for like.
+
+## Not done yet
+
+- The controller has only been run outside the cluster; there is no in-cluster install.
+- Making the point is a script's steps (`e2e/e2e.sh`), not a command of its own.
+- One node shape per point. x86-64 only.
+
+## Layout
+
+`internal/provider` is Karpenter's CloudProvider, `internal/virtax` the virtax calls, `deploy/` the node class and an example.
+`proto/` holds virtax's API definitions (Apache-2.0, see `proto/LICENSE`); `hack/gen.sh` generates `internal/pb` from them.
