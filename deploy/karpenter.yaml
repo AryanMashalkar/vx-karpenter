@@ -1,0 +1,125 @@
+# Installs vx-karpenter: Karpenter, whose nodes are virtax machines restored from a point.
+# First:
+#   K=$(go list -m -f '{{.Dir}}' sigs.k8s.io/karpenter)         # Karpenter's own definitions
+#   kubectl apply --server-side -f "$K/pkg/apis/crds/" -f virtaxnodeclass.yaml
+#   kubectl create namespace vx-system
+#   kubectl create secret generic virtax -n vx-system --from-literal=api=https://NAME --from-literal=key=API_KEY \
+#     --from-literal=network=NETWORK_ID --from-file=ca=ca.pem  # ca only when virtax's own CA signed it
+# Then: kubectl apply -f karpenter.yaml
+# And:  a point (vx-karpenter point), a VirtaxNodeClass and a NodePool (example.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: vx-karpenter, namespace: vx-system}
+---
+# What Karpenter's own chart gives its core (v1.16.0, without the DRA, static capacity and buffer features, which are
+# off), then this provider's.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: vx-karpenter}
+rules:
+  - {apiGroups: [karpenter.sh], resources: [nodepools, nodepools/status, nodeclaims, nodeclaims/status, nodeoverlays, nodeoverlays/status], verbs: [get, list, watch]}
+  - {apiGroups: [autoscaling.x-k8s.io], resources: [capacitybuffers, capacitybuffers/status], verbs: [get, list, watch]}
+  # namespaces: also the cluster's name on virtax, when CLUSTER_NAME is not set.
+  - {apiGroups: [""], resources: [pods, nodes, persistentvolumes, persistentvolumeclaims, replicationcontrollers, namespaces, podtemplates, services], verbs: [get, list, watch]}
+  - {apiGroups: [storage.k8s.io], resources: [storageclasses, csinodes, volumeattachments], verbs: [get, watch, list]}
+  - {apiGroups: [apps], resources: [daemonsets, deployments, replicasets, statefulsets], verbs: [get, list, watch]}
+  - {apiGroups: [batch], resources: [jobs], verbs: [get, list, watch]}
+  - {apiGroups: [autoscaling.k8s.io], resources: [verticalpodautoscalers], verbs: [get, list, watch]}
+  - {apiGroups: [apiextensions.k8s.io], resources: [customresourcedefinitions], verbs: [watch, list]}
+  - {apiGroups: [policy], resources: [poddisruptionbudgets], verbs: [get, list, watch]}
+  - {apiGroups: [karpenter.sh], resources: [nodeclaims, nodeclaims/status, nodeclaims/finalizers], verbs: [create, delete, update, patch]}
+  - {apiGroups: [karpenter.sh], resources: [nodepools, nodepools/status, nodepools/finalizers, nodeoverlays/status], verbs: [update, patch]}
+  - {apiGroups: [""], resources: [events], verbs: [create, patch]}
+  - {apiGroups: [""], resources: [nodes], verbs: [create, patch, delete, update]}
+  - {apiGroups: [""], resources: [nodes/status], verbs: [patch]}
+  - {apiGroups: [""], resources: [pods/eviction], verbs: [create]}
+  - {apiGroups: [""], resources: [pods], verbs: [delete, patch]}
+  - {apiGroups: [karpenter.vx-karpenter.dev], resources: [virtaxnodeclasses], verbs: [get, list, watch]}
+  - {apiGroups: [karpenter.vx-karpenter.dev], resources: [virtaxnodeclasses/status], verbs: [update, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: vx-karpenter}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: vx-karpenter}
+subjects: [{kind: ServiceAccount, name: vx-karpenter, namespace: vx-system}]
+---
+# Each new node's join token is a Secret in kube-system. A rule for creating cannot name what is created.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vx-karpenter, namespace: kube-system}
+rules:
+  - {apiGroups: [""], resources: [secrets], verbs: [create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vx-karpenter, namespace: kube-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vx-karpenter}
+subjects: [{kind: ServiceAccount, name: vx-karpenter, namespace: vx-system}]
+---
+# Nodes' heartbeats.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vx-karpenter, namespace: kube-node-lease}
+rules:
+  - {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, list, watch, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vx-karpenter, namespace: kube-node-lease}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vx-karpenter}
+subjects: [{kind: ServiceAccount, name: vx-karpenter, namespace: vx-system}]
+---
+# Leader election.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vx-karpenter, namespace: vx-system}
+rules:
+  - {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, list, watch, create, update, patch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vx-karpenter, namespace: vx-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vx-karpenter}
+subjects: [{kind: ServiceAccount, name: vx-karpenter, namespace: vx-system}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: vx-karpenter, namespace: vx-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: vx-karpenter}}
+  template:
+    metadata: {labels: {app: vx-karpenter}}
+    spec:
+      serviceAccountName: vx-karpenter
+      priorityClassName: system-cluster-critical
+      # Never on a node it made itself: it could remove the node it runs on.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{key: karpenter.sh/nodepool, operator: DoesNotExist}]
+      containers:
+        - name: vx-karpenter
+          # The same image as vx-kubelet.
+          image: ghcr.io/aryanmashalkar/vx-kubelet:latest
+          command: [/vx-karpenter]
+          env:
+            - {name: VIRTAX_API, valueFrom: {secretKeyRef: {name: virtax, key: api}}}
+            - {name: VIRTAX_API_KEY, valueFrom: {secretKeyRef: {name: virtax, key: key}}}
+            - {name: VIRTAX_CA, valueFrom: {secretKeyRef: {name: virtax, key: ca, optional: true}}}
+          ports:
+            - {name: metrics, containerPort: 8080}
+            - {name: health, containerPort: 8081}
+          livenessProbe: {httpGet: {path: /healthz, port: health}, initialDelaySeconds: 30, timeoutSeconds: 30}
+          readinessProbe: {httpGet: {path: /readyz, port: health}, initialDelaySeconds: 5, timeoutSeconds: 30}
+          resources: {requests: {cpu: 100m, memory: 128Mi}}
+          securityContext:
+            runAsUser: 65536
+            runAsGroup: 65536
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
