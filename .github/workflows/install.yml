@@ -3,7 +3,7 @@ name: install
 on:
   workflow_dispatch:
   push:
-    paths: ["cmd/**", "internal/**", "deploy/**", "e2e/install.sh", "e2e/lib.sh", "Dockerfile", "go.mod", ".github/workflows/install.yml"]
+    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/install.sh", "e2e/lib.sh", "Dockerfile", ".dockerignore", "go.mod", ".github/workflows/install.yml"]
 permissions:
   contents: read
 concurrency:

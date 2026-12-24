@@ -19,11 +19,25 @@ start() { # name memory mode server
   disk=$(vx disk copy "$BASE" --name "$1-boot" --json | jq -r .id)
   vx disk wait "$disk" >/dev/null
   id=$(vx machine create "$disk" --name "$1" --cpus 2 --memory "$2" --net "eth0=$NET" --json \
-    --command /bin/sh --command -c -- 'while [ ! -f /vxk-go ]; do sleep 0.1; done; /bin/sh /vxk-node.sh "$@"; echo "node.sh ended with $?"; sleep 3600' vxk "$3" "$4" "${JOIN:-$TOKEN}" | jq -r .id)
+    --command /bin/sh --command -c -- 'while [ ! -f /vxk-go ]; do sleep 0.1; done; /bin/sh /vxk-node.sh "$@"; echo "node.sh ended with $?"; sleep 3600' vxk "$3" "$4" "$TOKEN" | jq -r .id)
   timeout 180 vx machine wait "$id" running >/dev/null
   vx machine fs write "$id" /vxk-node.sh --input internal/point/node.sh >/dev/null
   vx machine exec "$id" -- touch /vxk-go
   echo "$id"
+}
+
+# Builds this repository's image and puts it in the server's containerd, as docker.io/library/vx-kubelet:dev.
+load_image() {
+  docker build -q -t docker.io/library/vx-kubelet:dev . >/dev/null
+  docker save -o /tmp/vx-kubelet.tar docker.io/library/vx-kubelet:dev
+  vx machine fs write "$SERVER" /tmp/vx-kubelet.tar --input /tmp/vx-kubelet.tar >/dev/null
+  vx machine exec "$SERVER" -- ctr -n k8s.io images import /tmp/vx-kubelet.tar >/dev/null
+}
+# The Secret the programs read, for use inside the cluster: needs IP, with [cluster.api] in virtax's cluster.toml.
+virtax_secret() {
+  kubectl create namespace vx-system >/dev/null
+  kubectl create secret generic virtax -n vx-system --from-literal=api="https://api.${IP//./-}.sslip.io" \
+    --from-literal=key="$VIRTAX_API_KEY" --from-literal=network="$NET" --from-file=ca="$HOME/virtax/.virtax-state/ca.pem" >/dev/null
 }
 
 # Sets NET, BASE, SERVER, TUNNEL, ADDRESS and KUBECONFIG.

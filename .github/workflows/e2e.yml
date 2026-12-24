@@ -3,7 +3,7 @@ name: e2e
 on:
   workflow_dispatch:
   push:
-    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/e2e.sh", "e2e/lib.sh", "go.mod", ".github/workflows/e2e.yml"]
+    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/e2e.sh", "e2e/lib.sh", "Dockerfile", ".dockerignore", "go.mod", ".github/workflows/e2e.yml"]
 permissions:
   contents: read
 concurrency:
@@ -30,7 +30,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Unit tests
-        run: go vet ./cmd/... ./internal/virtax ./internal/provider ./internal/jointoken ./pkg/... && go test ./internal/... && go build ./cmd/vx-karpenter
+        run: go vet ./... && go test ./internal/... ./cmd/... && go build ./cmd/vx-karpenter
       - name: Let the installer reach this host over SSH
         run: |
           sudo apt-get update -qq
@@ -62,6 +62,8 @@ jobs:
           install -m 755 "$BIN" virtax-install
           ./virtax-install init --example single-node
           sed -i "s/ubuntu@192\.0\.2\.10/$USER@$IP/; s/192\.0\.2\.10/$IP/g; s/^outside = .*/outside = \"$CARD\"/; s/\"64GiB\"/\"30GiB\"/" cluster.toml
+          # A name for virtax's API that pods in the cluster's machines can reach: through the ingress, on port 443.
+          printf '\n[cluster.api]\nhostname = "api.%s.sslip.io"\n' "${IP//./-}" >> cluster.toml
           ./virtax-install up cluster.toml
           curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -92,6 +94,7 @@ jobs:
         run: |
           tail -c 20000 e2e/controller.log || true
           export KUBECONFIG=$PWD/e2e/kubeconfig
+          kubectl get pods -n vx-system -o wide || true
           kubectl get nodes,nodeclaims,nodepools,virtaxnodeclasses,pods -A || true
           kubectl describe nodeclaims || true
       - name: Results

@@ -7,16 +7,11 @@ RESULTS=e2e/install-results.txt
 source e2e/lib.sh
 
 : >"$RESULTS"
-docker build -q -t docker.io/library/vx-kubelet:dev . >/dev/null
-docker save -o /tmp/vx-kubelet.tar docker.io/library/vx-kubelet:dev
 server
-vx machine fs write "$SERVER" /tmp/vx-kubelet.tar --input /tmp/vx-kubelet.tar >/dev/null
-vx machine exec "$SERVER" -- ctr -n k8s.io images import /tmp/vx-kubelet.tar >/dev/null
+load_image
 trap 'kill $TUNNEL 2>/dev/null || true' EXIT
 
-kubectl create namespace vx-system >/dev/null
-kubectl create secret generic virtax -n vx-system --from-literal=api="https://api.${IP//./-}.sslip.io" \
-  --from-literal=key="$VIRTAX_API_KEY" --from-literal=network="$NET" --from-file=ca="$HOME/virtax/.virtax-state/ca.pem" >/dev/null
+virtax_secret
 t=$(now)
 sed 's|ghcr.io/aryanmashalkar/vx-kubelet:latest|docker.io/library/vx-kubelet:dev|' deploy/install.yaml |
   kubectl apply -f - -f deploy/storage.yaml >/dev/null
