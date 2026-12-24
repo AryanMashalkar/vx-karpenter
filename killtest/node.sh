@@ -1,0 +1,48 @@
+#!/bin/sh
+# Runs inside a machine as its main command. Arguments: MODE SERVER_NAME TOKEN
+# MODE: server | cold | template
+mode=$1 server=$2 token=$3
+export PATH="$PATH:/bin/aux"
+
+join() {
+  exec k3s agent --server "https://$server:6443" --token "$token" --node-name "$(hostname)"
+}
+
+case $mode in
+server)
+  exec k3s server --token "$token" --tls-san "$server" \
+    --disable traefik --disable servicelb --disable metrics-server --disable-network-policy
+  ;;
+cold)
+  join
+  ;;
+template)
+  born=$(hostname)
+  # 1. Join once, so images are pulled and on disk.
+  k3s agent --server "https://$server:6443" --token "$token" --node-name "$born" >/var/log/prime.log 2>&1 &
+  agent=$!
+  while [ ! -e /run/vxk-stop ]; do sleep 0.2; done
+  # 2. Stop k3s and every container it started.
+  kill "$agent"
+  wait "$agent" 2>/dev/null
+  for p in /proc/[0-9]*; do
+    if tr '\0' ' ' <"$p/cmdline" 2>/dev/null | grep -q 'containerd-shim'; then
+      for c in $(cat "$p"/task/*/children 2>/dev/null); do kill -9 "$c" 2>/dev/null; done
+      kill -9 "${p#/proc/}" 2>/dev/null
+    fi
+  done
+  awk '$2 ~ "^/run/k3s|^/var/lib/kubelet|^/run/netns" {print $2}' /proc/mounts | sort -r |
+    while read -r m; do umount -l "$m" 2>/dev/null; done
+  ip link del flannel.1 2>/dev/null
+  ip link del cni0 2>/dev/null
+  # 3. Forget who this node was.
+  rm -rf /etc/rancher/node /var/lib/kubelet/pki /var/lib/rancher/k3s/agent/*.crt \
+    /var/lib/rancher/k3s/agent/*.key /var/lib/rancher/k3s/agent/*.kubeconfig /etc/machine-id
+  sync
+  touch /run/vxk-ready
+  # 4. Wait here. The snapshot is taken now. A fork gets a new host name.
+  while [ "$(hostname)" = "$born" ]; do sleep 0.05; done
+  tr -d '-' </proc/sys/kernel/random/uuid >/etc/machine-id
+  join
+  ;;
+esac
