@@ -62,7 +62,9 @@ until_ok 300 phase ends Failed
 code=$(field ends '.status.containerStatuses[0].state.terminated.exitCode')
 [[ $code == 3 ]] || { say "FAILED: exit code $code, wanted 3"; exit 1; }
 say "command, args, env and exit code carried over (exit 3)"
-[[ $(machines) == 1 ]] || { say "FAILED: $(machines) machines, the finished job's should be freed"; exit 1; }
+# Freed just after the job's end is told.
+freed() { [[ $(machines) == 1 ]]; }
+until_ok 30 freed || { say "FAILED: $(machines) machines, the finished job's should be freed"; exit 1; }
 say "the finished job's machine is freed"
 
 t=$(now)
