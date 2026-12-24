@@ -22,8 +22,9 @@ func run(t *testing.T, restart Restart, program string) (*exec.Cmd, string) {
 	return c, exit
 }
 
+// The wrapper syncs before it writes the code, which takes long on a machine with much unwritten data.
 func wait(t *testing.T, path string) string {
-	for range 500 {
+	for range 6000 {
 		if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
 			return string(b)
 		}
