@@ -237,3 +237,19 @@ func TestProbesThatCannotBeRunAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// Sync copies a pod before it asks virtax: what it then reads must not undo what a probe has decided since.
+func TestWhatWasReadBeforeAPodFailedItsProbeDoesNotBringItBack(t *testing.T) {
+	p, _, _ := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	up := virtax.State{Running: true}
+	before, _ := p.GetPod(ctx, "default", "web")
+	p.unhealthy("default/web", p.made["default/web"], "liveness probe failed")
+	if err := p.update(ctx, before, up); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := state(p); s.Phase != corev1.PodFailed {
+		t.Fatal(s.Phase)
+	}
+}

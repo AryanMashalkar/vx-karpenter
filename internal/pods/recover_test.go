@@ -105,3 +105,25 @@ func TestAfterARestartAJobIsNotRunAgainAndFinishedMachinesAreRemoved(t *testing.
 		t.Fatal(got)
 	}
 }
+
+// virtual-kubelet says where to tell of changes only once it runs: what was seen to change before must still reach it.
+func TestWhatChangedBeforeVirtualKubeletListenedIsToldToIt(t *testing.T) {
+	f := &fake{}
+	p := New(f, "net1", claims{})
+	ctx := context.Background()
+	f.states = []virtax.State{{Name: "default-web-11111111", Ended: true, ExitCode: 3, Ours: true}}
+	if err := p.Recover(ctx, "virtax", []corev1.Pod{published("web", "11111111", up, corev1.PodRunning, true)}); err != nil {
+		t.Fatal(err)
+	}
+	p.Sync(ctx)
+	told := make(chan *corev1.Pod, 10)
+	p.NotifyPods(ctx, func(q *corev1.Pod) { told <- q })
+	select {
+	case q := <-told:
+		if q.Status.Phase != corev1.PodFailed {
+			t.Fatal(q.Status.Phase)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("never told")
+	}
+}

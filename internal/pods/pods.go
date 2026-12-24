@@ -515,7 +515,15 @@ func (p *Provider) tell(pod *corev1.Pod) {
 func (p *Provider) NotifyPods(_ context.Context, f func(*corev1.Pod)) {
 	p.mu.Lock()
 	p.notify = f
+	known := slices.Collect(maps.Values(p.pods))
 	p.mu.Unlock()
+	// Those taken up after a restart may have changed already, with no one to tell. Not at once: virtual-kubelet can
+	// take word of a pod only once this has returned.
+	go func() {
+		for _, pod := range known {
+			p.tell(pod)
+		}
+	}()
 }
 
 // GetPod gives the pod of that name.
@@ -676,8 +684,8 @@ func (p *Provider) keep(pod *corev1.Pod, also func(k string)) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	known, ok := p.pods[k]
-	// What was read of a machine that is being replaced is dropped.
-	if _, starting := p.starting[k]; !ok || known.UID != pod.UID || starting || restarts(known) != restarts(pod) {
+	// What was read of a machine that is being replaced, or of a pod that has ended since, is dropped.
+	if _, starting := p.starting[k]; !ok || known.UID != pod.UID || starting || restarts(known) != restarts(pod) || finished(known) {
 		return false
 	}
 	// Whether it is ready is the readiness probe's to say, which may have spoken since pod was copied.
