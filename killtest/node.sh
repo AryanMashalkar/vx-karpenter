@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs inside a machine as its main command. Arguments: MODE SERVER_NAME TOKEN
-# MODE: server | cold | template
+# MODE: server | cold | template | image
+# template: waits to be captured, then joins as it is. image: the same, joining as a node Karpenter waits for.
 # A virtax machine's init leaves cgroups unmounted; k3s needs them, as k3d sets them up in Docker.
 if [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then
   mkdir -p /sys/fs/cgroup && mount -t cgroup2 none /sys/fs/cgroup
@@ -14,7 +15,7 @@ mode=$1 server=$2 token=$3
 export PATH="$PATH:/bin/aux"
 
 join() {
-  exec k3s agent --server "https://$server:6443" --token "$token" --node-name "$(hostname)"
+  exec k3s agent --server "https://$server:6443" --token "$token" --node-name "$(hostname)" "$@"
 }
 
 case $mode in
@@ -25,7 +26,7 @@ server)
 cold)
   join
   ;;
-template)
+template | image)
   born=$(hostname)
   # 1. Join once, so images are pulled and on disk.
   k3s agent --server "https://$server:6443" --token "$token" --node-name "$born" >/var/log/prime.log 2>&1 &
@@ -52,6 +53,10 @@ template)
   # 4. Wait here. The snapshot is taken now. A fork gets a new host name.
   while [ "$(hostname)" = "$born" ]; do sleep 0.05; done
   tr -d '-' </proc/sys/kernel/random/uuid >/etc/machine-id
+  if [ "$mode" = image ]; then
+    # The provider id is how Karpenter knows its node; the taint keeps pods off until it has set the node up.
+    join --kubelet-arg="provider-id=virtax://$(hostname)" --node-taint=karpenter.sh/unregistered:NoExecute
+  fi
   join
   ;;
 esac

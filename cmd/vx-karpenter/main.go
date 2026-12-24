@@ -1,0 +1,31 @@
+// vx-karpenter runs Karpenter with virtax as its cloud.
+package main
+
+import (
+	"os"
+
+	"github.com/samber/lo"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/overlay"
+	"sigs.k8s.io/karpenter/pkg/controllers"
+	"sigs.k8s.io/karpenter/pkg/controllers/node/health"
+	"sigs.k8s.io/karpenter/pkg/controllers/state"
+	"sigs.k8s.io/karpenter/pkg/operator"
+
+	"github.com/AryanMashalkar/vx-karpenter/internal/provider"
+	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
+)
+
+func main() {
+	ctx, op := operator.NewOperator()
+	cluster := os.Getenv("CLUSTER_NAME")
+	if cluster == "" {
+		cluster = "default"
+	}
+	machines := lo.Must(virtax.Dial(os.Getenv("VIRTAX_API"), os.Getenv("VIRTAX_API_KEY"), cluster))
+	bare := provider.New(op.GetClient(), machines)
+	decorated := overlay.Decorate(bare, op.GetClient(), op.InstanceTypeStore)
+	repair := lo.Must(health.NewRepairPolicyMatcher(ctx, decorated))
+	clusterState := state.NewCluster(op.Clock, op.GetClient(), decorated, state.WithRepairPolicyMatcher(repair))
+	op.WithControllers(ctx, controllers.NewControllers(ctx, op.Manager, op.Clock, op.GetClient(), op.EventRecorder,
+		decorated, bare, clusterState, op.InstanceTypeStore, op.PredictionStore)...).Start(ctx)
+}

@@ -1,0 +1,40 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: virtaxnodeclasses.karpenter.vx-karpenter.dev
+spec:
+  group: karpenter.vx-karpenter.dev
+  scope: Cluster
+  names:
+    kind: VirtaxNodeClass
+    listKind: VirtaxNodeClassList
+    plural: virtaxnodeclasses
+    singular: virtaxnodeclass
+    categories: [karpenter]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [point, network]
+              properties:
+                point: {type: string, description: The id of a point of a node that waits to join.}
+                network: {type: string, description: The id of the network new nodes are on.}
+            status:
+              type: object
+              default:
+                conditions: [{type: Ready, status: "True", reason: Ready, message: "", lastTransitionTime: "2026-01-01T00:00:00Z"}]
+              properties:
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true

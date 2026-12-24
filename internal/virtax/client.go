@@ -1,0 +1,250 @@
+// Package virtax makes and removes the machines that are Kubernetes nodes, through virtax's gRPC API.
+package virtax
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	diskpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/disk"
+	cmachine "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/machine"
+	pointpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/point"
+	machine "github.com/AryanMashalkar/vx-karpenter/internal/pb/machine"
+)
+
+// Labels on the machines and disks this program makes. Only what carries Owner is ever removed.
+const (
+	Owner     = "vx-karpenter"
+	NodePool  = "nodepool"
+	NodeClass = "nodeclass"
+	PointID   = "point"
+)
+
+// ErrNotFound says there is no machine of that name made by this program.
+var ErrNotFound = errors.New("no such machine")
+
+// Machine is a node's machine.
+type Machine struct {
+	Name   string
+	Labels map[string]string
+	Made   time.Time
+}
+
+// Shape is what a machine made from a point has.
+type Shape struct {
+	CPUs   uint32
+	Memory uint64 // bytes
+}
+
+// Client talks to one virtax cluster. Cluster names whose machines are this program's.
+type Client struct {
+	machines cmachine.MachineClient
+	disks    diskpb.DiskClient
+	points   pointpb.PointClient
+	cluster  string
+	poll     time.Duration
+}
+
+// Dial connects to api: host:port of a control node (plaintext, as virtax serves it inside), or https://name.
+func Dial(api, key, cluster string) (*Client, error) {
+	creds := insecure.NewCredentials()
+	if name, ok := strings.CutPrefix(api, "https://"); ok {
+		api, creds = name+":443", credentials.NewTLS(&tls.Config{ServerName: name, MinVersion: tls.VersionTLS12})
+	}
+	bearer := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		return invoker(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+key), method, req, reply, cc, opts...)
+	}
+	conn, err := grpc.NewClient(api, grpc.WithTransportCredentials(creds), grpc.WithUnaryInterceptor(bearer))
+	if err != nil {
+		return nil, err
+	}
+	return New(conn, cluster), nil
+}
+
+// New uses a connection that is already made.
+func New(conn grpc.ClientConnInterface, cluster string) *Client {
+	return &Client{
+		machines: cmachine.NewMachineClient(conn),
+		disks:    diskpb.NewDiskClient(conn),
+		points:   pointpb.NewPointClient(conn),
+		cluster:  cluster,
+		poll:     100 * time.Millisecond,
+	}
+}
+
+// Shape reads how big machines made from the point are.
+func (c *Client) Shape(ctx context.Context, point string) (Shape, error) {
+	p, err := c.points.Get(ctx, &pointpb.GetRequest{Point: point})
+	if err != nil {
+		return Shape{}, fmt.Errorf("point %s: %w", point, err)
+	}
+	return Shape{CPUs: p.GetShape().GetCpus(), Memory: p.GetShape().GetMemory()}, nil
+}
+
+// Launch makes a machine named name from the point, on the network. It may be called again with the same name:
+// a machine or boot disk that is already there is used.
+func (c *Client) Launch(ctx context.Context, name, point, network string, labels map[string]string) (Machine, error) {
+	if m, err := c.Get(ctx, name); !errors.Is(err, ErrNotFound) {
+		return m, err
+	}
+	all := map[string]string{Owner: c.cluster, PointID: point}
+	for k, v := range labels {
+		all[k] = v
+	}
+	boot, err := c.bootDisk(ctx, name, point, all)
+	if err != nil {
+		return Machine{}, err
+	}
+	placed, err := c.machines.Create(ctx, &cmachine.CreateRequest{
+		Start:     &machine.Start{From: &machine.Start_Point{Point: &machine.FromPoint{Point: point, Disk: boot}}},
+		Described: &machine.Described{Name: &name, Labels: &machine.Labels{Labels: all}},
+		Devices: []*machine.Device{{Kind: &machine.Device_Net{Net: &machine.NetDevice{
+			Name: "eth0", Network: network,
+			Egress: &machine.Egress{Egress: &machine.Egress_Everything{Everything: true}},
+		}}}},
+	})
+	if err != nil {
+		return Machine{}, fmt.Errorf("creating machine %s: %w", name, err)
+	}
+	return Machine{Name: placed.GetName(), Labels: placed.GetLabels(), Made: placed.GetMade().AsTime()}, nil
+}
+
+// bootDisk returns a ready copy of the point's boot disk for the machine.
+func (c *Client) bootDisk(ctx context.Context, name, point string, labels map[string]string) (string, error) {
+	diskName := name + "-boot"
+	list, err := c.disks.List(ctx, &diskpb.ListRequest{Matching: &machine.Matching{Name: &diskName, Labels: map[string]string{Owner: c.cluster}}})
+	if err != nil {
+		return "", fmt.Errorf("listing disks: %w", err)
+	}
+	var id string
+	if len(list.GetDisks()) > 0 {
+		id = list.GetDisks()[0].GetId()
+	} else {
+		p, err := c.points.Get(ctx, &pointpb.GetRequest{Point: point})
+		if err != nil {
+			return "", fmt.Errorf("point %s: %w", point, err)
+		}
+		from := ""
+		for _, d := range p.GetDisks() {
+			if d.GetName() == "boot" {
+				from = d.GetDisk()
+			}
+		}
+		if from == "" {
+			return "", fmt.Errorf("point %s has no boot disk", point)
+		}
+		d, err := c.disks.Copy(ctx, &diskpb.CopyRequest{Disk: from, Described: &machine.Described{Name: &diskName, Labels: &machine.Labels{Labels: labels}}})
+		if err != nil {
+			return "", fmt.Errorf("copying the boot disk: %w", err)
+		}
+		id = d.GetId()
+	}
+	if _, err := c.disks.Ready(ctx, &diskpb.ReadyRequest{Disk: id}); err != nil {
+		return "", fmt.Errorf("waiting for disk %s: %w", id, err)
+	}
+	return id, nil
+}
+
+// Get finds this program's machine of that name.
+func (c *Client) Get(ctx context.Context, name string) (Machine, error) {
+	found, err := c.list(ctx, &machine.Matching{Name: &name, Labels: map[string]string{Owner: c.cluster}})
+	if err != nil {
+		return Machine{}, err
+	}
+	for _, m := range found {
+		if m.Name == name {
+			return m.Machine, nil
+		}
+	}
+	return Machine{}, ErrNotFound
+}
+
+// List gives every machine this program made for the cluster.
+func (c *Client) List(ctx context.Context) ([]Machine, error) {
+	found, err := c.list(ctx, &machine.Matching{Labels: map[string]string{Owner: c.cluster}})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Machine, len(found))
+	for i, m := range found {
+		out[i] = m.Machine
+	}
+	return out, nil
+}
+
+type listed struct {
+	Machine
+	id string
+}
+
+func (c *Client) list(ctx context.Context, matching *machine.Matching) ([]listed, error) {
+	answer, err := c.machines.List(ctx, &cmachine.ListRequest{Matching: matching})
+	if err != nil {
+		return nil, fmt.Errorf("listing machines: %w", err)
+	}
+	var out []listed
+	for _, p := range answer.GetMachines() {
+		out = append(out, listed{Machine{Name: p.GetName(), Labels: p.GetLabels(), Made: p.GetMade().AsTime()}, p.GetId()})
+	}
+	return out, nil
+}
+
+// Terminate stops and removes the machine of that name, and its disks. ErrNotFound once nothing is left.
+func (c *Client) Terminate(ctx context.Context, name string) error {
+	found, err := c.list(ctx, &machine.Matching{Name: &name, Labels: map[string]string{Owner: c.cluster}})
+	if err != nil {
+		return err
+	}
+	removed := false
+	for _, m := range found {
+		if m.Name != name {
+			continue
+		}
+		force := true
+		if _, err := c.machines.Stop(ctx, &cmachine.StopRequest{Machine: m.id, Force: &force}); err != nil && status.Code(err) != codes.FailedPrecondition {
+			return fmt.Errorf("stopping %s: %w", name, err)
+		}
+		// A machine can be removed only once it has stopped.
+		for {
+			_, err := c.machines.Remove(ctx, &cmachine.RemoveRequest{Machine: m.id})
+			if err == nil || status.Code(err) == codes.NotFound {
+				break
+			}
+			if status.Code(err) != codes.FailedPrecondition {
+				return fmt.Errorf("removing %s: %w", name, err)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(c.poll):
+			}
+		}
+		removed = true
+	}
+	// The disks stay when a machine is removed, also after a removal that was interrupted.
+	diskName := name + "-boot"
+	list, err := c.disks.List(ctx, &diskpb.ListRequest{Matching: &machine.Matching{Name: &diskName, Labels: map[string]string{Owner: c.cluster}}})
+	if err != nil {
+		return fmt.Errorf("listing disks: %w", err)
+	}
+	for _, d := range list.GetDisks() {
+		if _, err := c.disks.Remove(ctx, &diskpb.RemoveRequest{Disk: d.GetId()}); err != nil && status.Code(err) != codes.NotFound {
+			return fmt.Errorf("removing disk %s: %w", d.GetId(), err)
+		}
+		removed = true
+	}
+	if !removed {
+		return ErrNotFound
+	}
+	return nil
+}

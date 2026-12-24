@@ -1,0 +1,6 @@
+e2e/vx-karpenter
+e2e/kubeconfig
+e2e/*.log
+e2e/results.txt
+killtest/results.txt
+/vx-karpenter

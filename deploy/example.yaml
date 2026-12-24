@@ -1,0 +1,24 @@
+# Replace POINT and NETWORK with the ids of your point and network.
+apiVersion: karpenter.vx-karpenter.dev/v1alpha1
+kind: VirtaxNodeClass
+metadata:
+  name: default
+spec:
+  point: POINT
+  network: NETWORK
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: default
+spec:
+  template:
+    spec:
+      nodeClassRef: {group: karpenter.vx-karpenter.dev, kind: VirtaxNodeClass, name: default}
+      requirements:
+        - {key: kubernetes.io/arch, operator: In, values: [amd64]}
+  limits:
+    cpu: "8"
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 10s
