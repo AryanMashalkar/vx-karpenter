@@ -218,11 +218,11 @@ func (c *Client) list(ctx context.Context, matching *machine.Matching) ([]listed
 
 // Terminate stops and removes the machine of that name, and its disks. ErrNotFound once nothing is left.
 func (c *Client) Terminate(ctx context.Context, name string) error {
-	return c.remove(ctx, Owner, name)
+	return c.remove(ctx, Owner, name, true)
 }
 
 // remove takes away the machine of that name and its boot disk, if they carry this program's label.
-func (c *Client) remove(ctx context.Context, owner, name string) error {
+func (c *Client) remove(ctx context.Context, owner, name string, force bool) error {
 	found, err := c.list(ctx, &machine.Matching{Name: &name, Labels: map[string]string{owner: c.cluster}})
 	if err != nil {
 		return err
@@ -232,7 +232,7 @@ func (c *Client) remove(ctx context.Context, owner, name string) error {
 		if m.Name != name {
 			continue
 		}
-		force := true
+		// Forced, the machine loses what it has not yet written; otherwise it is asked to stop first.
 		if _, err := c.machines.Stop(ctx, &cmachine.StopRequest{Machine: m.id, Force: &force}); err != nil && status.Code(err) != codes.FailedPrecondition {
 			return fmt.Errorf("stopping %s: %w", name, err)
 		}

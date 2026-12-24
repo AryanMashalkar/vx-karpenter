@@ -16,6 +16,7 @@ type cloud struct {
 	machines map[string]string
 	ports    []virtax.PublicPort
 	next     int
+	only     func(uint32) bool // the ports the range gives out; all when nil
 }
 
 func (c *cloud) MachinesByAddress(context.Context, string) (map[string]string, error) {
@@ -23,6 +24,9 @@ func (c *cloud) MachinesByAddress(context.Context, string) (map[string]string, e
 }
 func (c *cloud) Ports(context.Context) ([]virtax.PublicPort, error) { return c.ports, nil }
 func (c *cloud) Allocate(_ context.Context, _, service string, port uint32, to virtax.Target) (virtax.PublicPort, error) {
+	if c.only != nil && !c.only(port) {
+		return virtax.PublicPort{}, fmt.Errorf("port %d is not of the range", port)
+	}
 	c.next++
 	p := virtax.PublicPort{ID: fmt.Sprint("prt_", c.next), Address: "203.0.113.5", Port: port, To: to, Service: service}
 	c.ports = append(c.ports, p)
@@ -75,8 +79,24 @@ func address(t *testing.T, k *fake.Clientset) []corev1.LoadBalancerIngress {
 	return s.Status.LoadBalancer.Ingress
 }
 
-func TestAServiceGetsAPublicPortToItsNodePort(t *testing.T) {
+func TestAServiceIsPublishedOnItsOwnPort(t *testing.T) {
 	c, v, k := setup()
+	for range 2 {
+		if err := c.Sync(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(v.ports) != 1 || v.ports[0].Port != 80 || v.ports[0].To != (virtax.Target{Machine: "mch_a", Port: 31000}) {
+		t.Fatalf("%+v", v.ports)
+	}
+	if in := address(t, k); len(in) != 1 || in[0].Ports[0].Port != 80 {
+		t.Fatalf("%+v", in)
+	}
+}
+
+func TestAPortTheRangeDoesNotGiveOutFallsBackToTheNodePort(t *testing.T) {
+	c, v, k := setup()
+	v.only = func(p uint32) bool { return p >= 30000 }
 	for range 2 {
 		if err := c.Sync(context.Background()); err != nil {
 			t.Fatal(err)

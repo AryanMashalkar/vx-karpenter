@@ -44,7 +44,11 @@ type Workload struct {
 	Restart       Restart
 	Network       string
 	Labels        map[string]string
+	Disks         []Mount
 }
+
+// Mount is a disk and where in the machine it is mounted.
+type Mount struct{ Disk, At string }
 
 // Wrapped says the workload's command is run by a shell that keeps its exit code: virtax does not report how a
 // machine's program ended. It needs the command to be said and the image to have /bin/sh.
@@ -87,9 +91,9 @@ func (c *Client) Run(ctx context.Context, w Workload) error {
 	}[w.Restart]
 	run := &machine.Run{Command: w.Command, Args: w.Args, WhenItEnds: &when}
 	if w.Wrapped() {
-		script := `"$@"; echo $? >` + exitFile
+		script := `"$@"; c=$?; sync; echo $c >` + exitFile
 		if w.Restart == OnFailure {
-			script = `until "$@"; do sleep 1; done; echo 0 >` + exitFile
+			script = `until "$@"; do sleep 1; done; sync; echo 0 >` + exitFile
 		}
 		// The machine stays up after the program, until the code has been read.
 		script = "mkdir -p /tmp; " + script + "; exec sleep 2147483647"
@@ -103,6 +107,12 @@ func (c *Client) Run(ctx context.Context, w Workload) error {
 	for k, v := range w.Env {
 		env[k] = &machine.EnvValue{EnvValue: &machine.EnvValue_Value{Value: v}}
 	}
+	devices := []*machine.Device{netDevice(w.Network)}
+	for i, m := range w.Disks {
+		devices = append(devices, &machine.Device{Kind: &machine.Device_Block{Block: &machine.BlockDevice{
+			Name: fmt.Sprintf("vol%d", i), Disk: m.Disk, MountAt: &m.At,
+		}}})
+	}
 	_, err = c.machines.Create(ctx, &cmachine.CreateRequest{
 		Start: &machine.Start{From: &machine.Start_Oci{Oci: &machine.FromOci{
 			Disk:   disk,
@@ -110,7 +120,7 @@ func (c *Client) Run(ctx context.Context, w Workload) error {
 			Inside: &machine.Inside{Run: run, Environment: &machine.Environment{Env: env}},
 		}}},
 		Described: &machine.Described{Name: &w.Name, Labels: &machine.Labels{Labels: labels}},
-		Devices:   []*machine.Device{netDevice(w.Network)},
+		Devices:   devices,
 	})
 	if err != nil {
 		return fmt.Errorf("creating machine %s: %w", w.Name, err)
@@ -188,7 +198,7 @@ func (c *Client) States(ctx context.Context) ([]State, error) {
 
 // Delete removes a pod's machine and disk. ErrNotFound once nothing is left.
 func (c *Client) Delete(ctx context.Context, name string) error {
-	return c.remove(ctx, PodOwner, name)
+	return c.remove(ctx, PodOwner, name, false)
 }
 
 // Logs reads what the machine's program has written.
@@ -264,4 +274,36 @@ func (c *Client) Exit(ctx context.Context, name string) (int32, bool, error) {
 		return 0, false, fmt.Errorf("exit code of %s: %w", name, err)
 	}
 	return int32(code), true, nil
+}
+
+// VolumeOwner is the label on the disks that are volumes.
+const VolumeOwner = "vx-csi"
+
+// CreateVolume makes an empty disk of that name and size, or finds the one already made. virtax gives an empty
+// disk an ext4 file system.
+func (c *Client) CreateVolume(ctx context.Context, name string, size uint64) (string, error) {
+	labels := map[string]string{VolumeOwner: c.cluster}
+	list, err := c.disks.List(ctx, &diskpb.ListRequest{Matching: &machine.Matching{Name: &name, Labels: labels}})
+	if err != nil {
+		return "", fmt.Errorf("listing disks: %w", err)
+	}
+	if len(list.GetDisks()) > 0 {
+		return list.GetDisks()[0].GetId(), nil
+	}
+	d, err := c.disks.Create(ctx, &diskpb.CreateRequest{Size: size, Described: &machine.Described{Name: &name, Labels: &machine.Labels{Labels: labels}}})
+	if err != nil {
+		return "", fmt.Errorf("creating disk %s: %w", name, err)
+	}
+	if _, err := c.disks.Ready(ctx, &diskpb.ReadyRequest{Disk: d.GetId()}); err != nil {
+		return "", fmt.Errorf("waiting for disk %s: %w", d.GetId(), err)
+	}
+	return d.GetId(), nil
+}
+
+// DeleteVolume removes the disk. A disk that is not there is removed.
+func (c *Client) DeleteVolume(ctx context.Context, id string) error {
+	if _, err := c.disks.Remove(ctx, &diskpb.RemoveRequest{Disk: id}); err != nil && status.Code(err) != codes.NotFound {
+		return fmt.Errorf("removing disk %s: %w", id, err)
+	}
+	return nil
 }

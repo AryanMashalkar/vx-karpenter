@@ -23,12 +23,14 @@ import (
 
 type podDisks struct {
 	diskpb.UnimplementedDiskServer
-	image string
-	owner string
+	image    string
+	owner    string
+	created  []*diskpb.CreateRequest
+	existing []*machine.Disk
 }
 
 func (d *podDisks) List(context.Context, *diskpb.ListRequest) (*diskpb.ListAnswer, error) {
-	return &diskpb.ListAnswer{}, nil
+	return &diskpb.ListAnswer{Disks: d.existing}, nil
 }
 func (d *podDisks) FromImage(_ context.Context, r *diskpb.FromImageRequest) (*machine.Disk, error) {
 	d.image, d.owner = r.GetImage(), r.GetDescribed().GetLabels().GetLabels()[PodOwner]
@@ -42,6 +44,7 @@ type podMachines struct {
 	cmachine.UnimplementedMachineServer
 	created *cmachine.CreateRequest
 	listed  []*cluster.Placed
+	forced  []bool
 }
 
 func (m *podMachines) Create(_ context.Context, r *cmachine.CreateRequest) (*cluster.Placed, error) {
@@ -180,5 +183,56 @@ func TestAStoppedMachineNobodyWantsRunningHasEndedWithoutACode(t *testing.T) {
 	got, err := dialPods(t, &podDisks{}, m).States(context.Background())
 	if err != nil || !got[0].Ended || !got[0].NoCode {
 		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func (d *podDisks) Create(_ context.Context, r *diskpb.CreateRequest) (*machine.Disk, error) {
+	d.created = append(d.created, r)
+	return &machine.Disk{Id: "dsk_9"}, nil
+}
+
+func TestAWorkloadsVolumesAreBlocksMountedWhereItSays(t *testing.T) {
+	m := &podMachines{}
+	err := dialPods(t, &podDisks{}, m).Run(context.Background(), Workload{Name: "p", Image: "x", CPUs: 1, Memory: 256 << 20,
+		Restart: Always, Network: "n", Disks: []Mount{{Disk: "dsk_7", At: "/data"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := m.created.GetDevices()[1].GetBlock()
+	if b.GetDisk() != "dsk_7" || b.GetMountAt() != "/data" || b.GetName() != "vol0" {
+		t.Fatalf("%v", m.created.GetDevices())
+	}
+}
+
+func TestAVolumeIsAnEmptyDiskMadeOnce(t *testing.T) {
+	d := &podDisks{}
+	c := dialPods(t, d, &podMachines{})
+	id, err := c.CreateVolume(context.Background(), "pvc-1", 1<<30)
+	if err != nil || id != "dsk_9" || d.created[0].GetSize() != 1<<30 || d.created[0].GetDescribed().GetName() != "pvc-1" ||
+		d.created[0].GetDescribed().GetLabels().GetLabels()[VolumeOwner] != "test" {
+		t.Fatalf("%q %v %v", id, err, d.created)
+	}
+	d.existing = []*machine.Disk{{Id: "dsk_9"}}
+	if id, err = c.CreateVolume(context.Background(), "pvc-1", 1<<30); err != nil || id != "dsk_9" || len(d.created) != 1 {
+		t.Fatalf("again: %q %v, made %d", id, err, len(d.created))
+	}
+}
+
+func (m *podMachines) Stop(_ context.Context, r *cmachine.StopRequest) (*cluster.Wanted, error) {
+	m.forced = append(m.forced, r.GetForce())
+	return &cluster.Wanted{}, nil
+}
+func (m *podMachines) Remove(context.Context, *cmachine.RemoveRequest) (*cmachine.RemoveAnswer, error) {
+	m.listed = nil
+	return &cmachine.RemoveAnswer{}, nil
+}
+
+func TestAPodIsAskedToStopSoThatItsDataIsWritten(t *testing.T) {
+	m := &podMachines{listed: []*cluster.Placed{{Id: "mch_1", Name: "p"}}}
+	if err := dialPods(t, &podDisks{}, m).Delete(context.Background(), "p"); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.forced) != 1 || m.forced[0] {
+		t.Fatalf("stops: %v", m.forced)
 	}
 }

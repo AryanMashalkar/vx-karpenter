@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/AryanMashalkar/vx-karpenter/internal/csi"
 	"github.com/AryanMashalkar/vx-karpenter/internal/lb"
 	"github.com/AryanMashalkar/vx-karpenter/internal/pods"
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
@@ -53,7 +54,15 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	provider := pods.New(machines, network)
+	provider := pods.New(machines, network, csi.Claims{Client: client})
+	// The CSI driver, served for the external-provisioner beside this program.
+	if socket := os.Getenv("CSI_SOCKET"); socket != "" {
+		go func() {
+			if err := csi.Serve(ctx, socket, machines); err != nil {
+				log.Fatal(err)
+			}
+		}()
+	}
 	n, err := nodeutil.NewNode(env("NODE_NAME", "virtax"), func(c nodeutil.ProviderConfig) (nodeutil.Provider, node.NodeProvider, error) {
 		c.Node.Spec.Taints = []corev1.Taint{{Key: taint, Value: "virtax", Effect: corev1.TaintEffectNoSchedule}}
 		c.Node.Labels["kubernetes.io/os"] = "linux"

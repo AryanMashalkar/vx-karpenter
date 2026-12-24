@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/awslabs/operatorpkg v0.0.0-20261002163259-5e8ed3699dea
+	github.com/container-storage-interface/spec v1.14.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/samber/lo v1.53.0
 	github.com/virtual-kubelet/virtual-kubelet v1.14.1

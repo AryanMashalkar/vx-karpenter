@@ -34,9 +34,6 @@ type Controller struct {
 	Range   string // the virtax range public ports are taken from
 }
 
-// The span virtax's single-node cluster gives public ports from, which is also Kubernetes' NodePort span.
-const first, last = 30000, 32767
-
 // Sync brings the public ports and the Services' addresses up to date.
 func (c *Controller) Sync(ctx context.Context) error {
 	machines, err := c.nodeMachines(ctx)
@@ -104,11 +101,11 @@ func (c *Controller) port(ctx context.Context, held map[string]virtax.PublicPort
 	}
 	to := virtax.Target{Machine: machines[0], Port: uint32(port.NodePort)}
 	if !have {
-		public := uint32(port.NodePort)
-		if port.Port >= first && port.Port <= last {
-			public = uint32(port.Port)
+		// The Service's own port when the range gives it out and it is free, otherwise the NodePort's number.
+		if p, err := c.Cloud.Allocate(ctx, c.Range, name, uint32(port.Port), to); err == nil {
+			return p, nil
 		}
-		return c.Cloud.Allocate(ctx, c.Range, name, public, to)
+		return c.Cloud.Allocate(ctx, c.Range, name, uint32(port.NodePort), to)
 	}
 	if p.To.Port == to.Port && slices.Contains(machines, p.To.Machine) {
 		return p, nil

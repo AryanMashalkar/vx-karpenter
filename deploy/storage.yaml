@@ -1,0 +1,13 @@
+# Volume claims of class "virtax" become virtax disks. csi-provisioner asks the driver in vx-kubelet (CSI_SOCKET).
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata: {name: virtax.csi.vx-karpenter.dev}
+spec:
+  attachRequired: false
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: virtax}
+provisioner: virtax.csi.vx-karpenter.dev
+volumeBindingMode: Immediate
+reclaimPolicy: Delete

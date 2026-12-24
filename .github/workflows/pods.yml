@@ -3,7 +3,7 @@ name: pods
 on:
   workflow_dispatch:
   push:
-    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/pods.sh", "e2e/lib.sh", "killtest/node.sh", "go.mod", ".github/workflows/pods.yml"]
+    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/pods.sh", "deploy/storage.yaml", "e2e/lib.sh", "killtest/node.sh", "go.mod", ".github/workflows/pods.yml"]
 permissions:
   contents: read
 concurrency:
@@ -61,7 +61,7 @@ jobs:
           grep " $BIN\$" SHA256SUMS | sha256sum -c
           install -m 755 "$BIN" virtax-install
           ./virtax-install init --example single-node
-          sed -i "s/ubuntu@192\.0\.2\.10/$USER@$IP/; s/192\.0\.2\.10/$IP/g; s/^outside = .*/outside = \"$CARD\"/; s/\"64GiB\"/\"30GiB\"/" cluster.toml
+          sed -i "s/ubuntu@192\.0\.2\.10/$USER@$IP/; s/192\.0\.2\.10/$IP/g; s/^outside = .*/outside = \"$CARD\"/; s/\"64GiB\"/\"30GiB\"/; s/to = 32767 }/to = 32767 }, { from = 8000, to = 8999 }/" cluster.toml
           ./virtax-install up cluster.toml
           curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"

@@ -2,6 +2,7 @@ package pods
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -57,7 +58,7 @@ func pod() *corev1.Pod {
 
 func setup(t *testing.T) (*Provider, *fake, func() *corev1.Pod) {
 	f := &fake{}
-	p := New(f, "net1")
+	p := New(f, "net1", claims{"default/data": "dsk_7"})
 	var last *corev1.Pod
 	p.NotifyPods(context.Background(), func(q *corev1.Pod) { last = q })
 	return p, f, func() *corev1.Pod { q := last; last = nil; return q }
@@ -176,6 +177,50 @@ func TestAMachineThatStoppedWithoutACodeIsNotCalledASuccess(t *testing.T) {
 	p.Sync(ctx)
 	got := told()
 	if got == nil || got.Status.Phase != corev1.PodFailed || got.Status.ContainerStatuses[0].State.Terminated.Reason != "ExitCodeUnknown" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+type claims map[string]string
+
+func (c claims) Disk(_ context.Context, namespace, claim string) (string, error) {
+	if d, ok := c[namespace+"/"+claim]; ok {
+		return d, nil
+	}
+	return "", errors.New("claim is not bound yet")
+}
+
+func withClaim(claim string) *corev1.Pod {
+	p := pod()
+	p.Spec.Volumes = []corev1.Volume{{Name: "d", VolumeSource: corev1.VolumeSource{
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim}}}}
+	p.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "d", MountPath: "/data"}}
+	return p
+}
+
+func TestAClaimedVolumeIsMountedInThePodsMachine(t *testing.T) {
+	p, f, _ := setup(t)
+	if err := p.CreatePod(context.Background(), withClaim("data")); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.ran) != 1 || len(f.ran[0].Disks) != 1 || f.ran[0].Disks[0] != (virtax.Mount{Disk: "dsk_7", At: "/data"}) {
+		t.Fatalf("%+v", f.ran)
+	}
+}
+
+func TestAPodWaitsForItsClaimToBeBound(t *testing.T) {
+	p, f, told := setup(t)
+	if err := p.CreatePod(context.Background(), withClaim("other")); err == nil || len(f.ran) != 0 || told() != nil {
+		t.Fatalf("err %v, ran %d", err, len(f.ran))
+	}
+}
+
+func TestAPartOfAVolumeIsNotSupported(t *testing.T) {
+	p, f, told := setup(t)
+	pod := withClaim("data")
+	pod.Spec.Containers[0].VolumeMounts[0].SubPath = "a"
+	p.CreatePod(context.Background(), pod)
+	if got := told(); len(f.ran) != 0 || got == nil || got.Status.Reason != "Unsupported" {
 		t.Fatalf("%+v", got)
 	}
 }

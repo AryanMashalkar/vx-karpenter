@@ -40,10 +40,16 @@ const (
 
 const defaultMemory, leastMemory = 256 << 20, 128 << 20
 
+// Claims finds the virtax disk behind a volume claim.
+type Claims interface {
+	Disk(ctx context.Context, namespace, claim string) (string, error)
+}
+
 // Provider runs the pods of one virtual node.
 type Provider struct {
 	machines Machines
 	network  string
+	claims   Claims
 
 	mu     sync.Mutex
 	pods   map[string]*corev1.Pod // by namespace/name
@@ -52,8 +58,8 @@ type Provider struct {
 }
 
 // New gives a provider whose pod machines join the network.
-func New(machines Machines, network string) *Provider {
-	return &Provider{machines: machines, network: network, pods: map[string]*corev1.Pod{}, logs: map[string]string{}, notify: func(*corev1.Pod) {}}
+func New(machines Machines, network string, claims Claims) *Provider {
+	return &Provider{machines: machines, network: network, claims: claims, pods: map[string]*corev1.Pod{}, logs: map[string]string{}, notify: func(*corev1.Pod) {}}
 }
 
 // MachineName is what the machine of a pod is called.
@@ -75,9 +81,19 @@ func unsupported(pod *corev1.Pod) string {
 	}
 	for _, v := range pod.Spec.Volumes {
 		// The service account token every pod is given is left out.
-		if v.Projected == nil {
-			return "volume " + v.Name + ": volumes are not supported"
+		if v.Projected == nil && v.PersistentVolumeClaim == nil {
+			return "volume " + v.Name + ": only volume claims are supported"
 		}
+	}
+	mounted := map[string]bool{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if claimOf(pod, m.Name) == "" {
+			continue
+		}
+		if m.SubPath != "" || m.SubPathExpr != "" || m.ReadOnly || mounted[m.Name] {
+			return "volume " + m.Name + ": a volume is mounted once, whole and writable"
+		}
+		mounted[m.Name] = true
 	}
 	return ""
 }
@@ -113,6 +129,16 @@ func workload(pod *corev1.Pod, network string) virtax.Workload {
 	}
 }
 
+// claimOf gives the volume claim behind the pod's volume of that name, or nothing.
+func claimOf(pod *corev1.Pod, volume string) string {
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == volume && v.PersistentVolumeClaim != nil {
+			return v.PersistentVolumeClaim.ClaimName
+		}
+	}
+	return ""
+}
+
 // CreatePod runs the pod's container as a machine.
 func (p *Provider) CreatePod(ctx context.Context, pod *corev1.Pod) error {
 	pod = pod.DeepCopy()
@@ -121,7 +147,19 @@ func (p *Provider) CreatePod(ctx context.Context, pod *corev1.Pod) error {
 		p.tell(pod)
 		return nil
 	}
-	if err := p.machines.Run(ctx, workload(pod, p.network)); err != nil {
+	w := workload(pod, p.network)
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		claim := claimOf(pod, m.Name)
+		if claim == "" {
+			continue
+		}
+		disk, err := p.claims.Disk(ctx, pod.Namespace, claim)
+		if err != nil {
+			return err
+		}
+		w.Disks = append(w.Disks, virtax.Mount{Disk: disk, At: m.MountPath})
+	}
+	if err := p.machines.Run(ctx, w); err != nil {
 		return err
 	}
 	pod.Status = status(pod, virtax.State{})
