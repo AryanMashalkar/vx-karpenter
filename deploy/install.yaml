@@ -4,6 +4,7 @@
 #   kubectl create secret generic virtax -n vx-system --from-literal=api=HOST:7400 --from-literal=key=API_KEY \
 #     --from-literal=network=NETWORK_ID            # the virtax network the cluster's nodes are on
 #   (api may be https://name; then add --from-file=ca=ca.pem if virtax's own CA signed it)
+#   (add --from-literal=cluster=NAME to name this cluster's things on virtax; else the kube-system UID is used)
 # On k3s, start the server with --egress-selector-mode=disabled: otherwise its API server looks for an agent's tunnel
 # to the virtual node, which has none, and kubectl logs and exec answer 502.
 # Then: kubectl apply -f install.yaml -f storage.yaml
@@ -73,6 +74,7 @@ spec:
             - {name: VIRTAX_API_KEY, valueFrom: {secretKeyRef: {name: virtax, key: key}}}
             - {name: VIRTAX_NETWORK, valueFrom: {secretKeyRef: {name: virtax, key: network}}}
             - {name: VIRTAX_CA, valueFrom: {secretKeyRef: {name: virtax, key: ca, optional: true}}}
+            - {name: CLUSTER_NAME, valueFrom: {secretKeyRef: {name: virtax, key: cluster, optional: true}}}
             - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
             - {name: CSI_SOCKET, value: /csi/csi.sock}
             - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}

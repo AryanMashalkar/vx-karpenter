@@ -5,6 +5,8 @@
 #   kubectl create namespace vx-system
 #   kubectl create secret generic virtax -n vx-system --from-literal=api=https://NAME --from-literal=key=API_KEY \
 #     --from-literal=network=NETWORK_ID --from-file=ca=ca.pem  # ca only when virtax's own CA signed it
+#   (add --from-literal=cluster=NAME to name this cluster's things on virtax; else the kube-system UID is used.
+#   vx-karpenter point reads CLUSTER_NAME from its environment: give it the same.)
 # Then: kubectl apply -f karpenter.yaml
 # And:  a point (vx-karpenter point), a VirtaxNodeClass and a NodePool (example.yaml).
 apiVersion: v1
@@ -109,6 +111,7 @@ spec:
             - {name: VIRTAX_API, valueFrom: {secretKeyRef: {name: virtax, key: api}}}
             - {name: VIRTAX_API_KEY, valueFrom: {secretKeyRef: {name: virtax, key: key}}}
             - {name: VIRTAX_CA, valueFrom: {secretKeyRef: {name: virtax, key: ca, optional: true}}}
+            - {name: CLUSTER_NAME, valueFrom: {secretKeyRef: {name: virtax, key: cluster, optional: true}}}
           ports:
             - {name: metrics, containerPort: 8080}
             - {name: health, containerPort: 8081}
