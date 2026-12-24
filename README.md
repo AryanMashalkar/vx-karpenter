@@ -59,7 +59,8 @@ kubectl create secret generic virtax -n vx-system --from-literal=api=https://NAM
 
 `NETWORK_ID` is the virtax network the cluster's nodes are on. `api` must be reachable from pods: `https://NAME` (port
 443, set up with `[cluster.api]` in virtax's `cluster.toml`), or `HOST:7400` (plaintext) where that is reachable. Leave
-out `ca` unless virtax's own CA signed the certificate.
+out `ca` unless virtax's own CA signed the certificate. Add `--from-literal=cluster=NAME` to set `CLUSTER_NAME`, the name
+this cluster's machines, disks and ports carry on virtax; without it the UID of the `kube-system` namespace is used.
 
 ### 1. The autoscaler
 
@@ -78,7 +79,8 @@ kubectl get virtaxnodeclasses      # READY True
 ```
 
 `vx-karpenter point` makes a template machine, joins it to the cluster with a bootstrap token, pulls each `--image`,
-stops k3s and wipes the node's identity, deletes the node, revokes the token, and captures only once the API server
+stops k3s and wipes the node's identity and what any pod left (containers, volumes, logs, local-path volumes; the
+template joins tainted `karpenter.vx-karpenter.dev/template:NoSchedule`, so that other work does not come to it), deletes the node, revokes the token, and captures only once the API server
 refuses that token. It prints the point's id. `--cpus` (2) and `--memory` (2Gi) are the size of every node made from
 it; `--help` lists the rest. The template machine (`vx-point-…`) is left stopped; remove it when you like.
 
@@ -96,6 +98,25 @@ On k3s, start the server with `--egress-selector-mode=disabled`, or `kubectl log
 Schedule a pod there with `nodeName: virtax` (or a matching selector) and a toleration of
 `virtual-kubelet.io/provider`. A StorageClass `virtax` makes volume claims into virtax disks; a Service of type
 LoadBalancer (with no class, or `vx-karpenter.dev/virtax`) gets a virtax public port that sends to its NodePort.
+
+#### Probes
+
+`readinessProbe` and `livenessProbe` work with `exec`, `httpGet` and `tcpSocket`, with their delays, periods, timeouts
+and thresholds. `httpGet` and `tcpSocket` go to the pod's address inside its machine through virtax's API, so
+`vx-kubelet` needs no route to it. `startupProbe`, `grpc` and a probe's `host` are refused: the pod is Failed,
+`Unsupported`, with a message saying which.
+
+A failed liveness probe removes the machine and makes another from the image, as a new container would be: a fresh file
+system, the same volumes, possibly another address. `restartCount` and the last state say so, and repeated failures wait
+longer each time (up to 5 minutes). A pod with `restartPolicy: Never` is Failed instead. While virtax's API cannot be
+reached, probe failures are not acted on. `restartCount` counts only these restarts: a program that ends by itself is
+restarted by virtax inside its machine, which does not say so.
+
+#### Restarting `vx-kubelet`
+
+At start it takes up its pods from the API server and from virtax, so running pods are not created again and keep their
+Ready state. A pod whose machine is missing for a minute is Failed (`MachineLost`); its machine, should it come back, is
+left until the pod is deleted.
 
 ### How pod machines reach Services (`vx-mesh`)
 
@@ -115,18 +136,21 @@ full name resolve.
 
 Unit tests: `go test ./internal/... ./cmd/...`.
 
-On virtax, on one GitHub-hosted runner with a one-server cluster, 24 December 2026:
+On virtax, on GitHub-hosted runners, each with a one-server virtax cluster, 24 and 25 December 2026, these ran and
+passed:
 
-| Script | What it showed |
+| Script (workflow) | What it showed |
 |---|---|
-| `killtest/killtest.sh` | a k3s node restored from a point joins as a new node; three restores, three machine ids, pod network across nodes |
-| `e2e/e2e.sh` | Karpenter adds two nodes for two pending pods and removes them when empty (autoscaler run **outside** the cluster, point made by shell steps) |
-| `e2e/pods.sh` | pods as machines: job exit codes, a LoadBalancer, a volume read by a second pod, machines and disks removed |
-| `e2e/install.sh` | `vx-kubelet` installed from `deploy/`: logs, exec, a volume claim, a LoadBalancer, and Services called by name from a pod machine |
+| `killtest/killtest.sh` (killtest) | a k3s node restored from a point joins as a new node; three restores, three machine ids, pod network across nodes |
+| `e2e/e2e.sh` (e2e) | `vx-karpenter point` makes the point, `vx-karpenter` runs inside the cluster from `deploy/karpenter.yaml`, the node class says whether it is Ready, nodes are added for pending pods and removed when empty |
+| `e2e/install.sh` (install) | `vx-kubelet` installed from `deploy/`: logs, exec, a volume claim, a LoadBalancer, and Services called by name from a pod machine |
 
-**Not yet run on virtax:** `vx-karpenter` installed in the cluster (`deploy/karpenter.yaml`), `vx-karpenter point`, the
-node class status, and `e2e/e2e.sh` as it now is, which uses all three. The install's RBAC and one node claim's life
-were tried once against a real Kubernetes 1.37 API server with a stand-in for virtax; that harness is not committed.
+`e2e/pods.sh` (pods as machines: job exit codes, a LoadBalancer, a volume read by a second pod, machines and disks
+removed) ran on 24 December.
+
+**Changed since those runs, and so far only unit-tested:** the `cluster-uid` label, the template's taint and wipe,
+probes, taking up pods after a restart, the minute before `MachineLost`, and the checks of probes and of a
+`vx-kubelet` restart in `e2e/install.sh`.
 
 ### Numbers
 
@@ -143,7 +167,8 @@ booted and 8.5 to 9.8 s restored. So a point does not make a node Ready sooner t
 difference is in the first pod. Why the booted node took so long from Ready to a running pod was not found. That run's
 output is not committed.
 
-Also not committed, printed by the scripts in runs of 24 December (they write `e2e/*results.txt`):
+Also not committed, printed by the scripts in earlier runs of 24 December (they write `e2e/*results.txt`, with the
+timings of each step):
 
 - `e2e/e2e.sh`, 5 rounds: 2 pending pods to 2 Running on 2 new nodes, median 14.5 s (13.6 to 15.7 s), with the
   autoscaler outside the cluster.
@@ -154,10 +179,14 @@ Also not committed, printed by the scripts in runs of 24 December (they write `e
 Both parts:
 
 - x86-64 and k3s only; run on a one-server virtax cluster only.
+- Two clusters on one virtax account should not be given the same `CLUSTER_NAME`. Pod machines and boot disks are still
+  told apart by the `kube-system` UID, but public ports are not: each cluster would give back the other's.
 - The programs hold a virtax API key. Machines are given unrestricted egress.
 
 Autoscaler:
 
+- A point holds the template's memory. Files that pods left are removed before the capture, but what was once in
+  memory is not certainly gone. Do not give a point to someone who may not see the cluster's data.
 - One node shape per point, so one per node class. No spot, zones or real prices.
 - The point must be remade to change the k3s version or the images in it.
 - Each new node's join token expires after 10 minutes but is not limited to one use.
@@ -166,7 +195,7 @@ Autoscaler:
 
 Pods as machines:
 
-- One container a pod; no init containers or probes. The only volumes are claims: ReadWriteOnce, whole, writable,
+- One container a pod; no init containers, `startupProbe` or gRPC probes. The only volumes are claims: ReadWriteOnce, whole, writable,
   mounted in pod machines only; no snapshots or resizing.
 - `kubectl attach`, `kubectl port-forward` and pod metrics are not built.
 - virtax does not report how a machine's program ended, so a job's command is run by `/bin/sh`, which keeps the exit
@@ -175,14 +204,24 @@ Pods as machines:
 - LoadBalancers need the cluster's nodes to be virtax machines; TCP only. A Service is published on its own port when
   the virtax range gives it out, otherwise on its NodePort's number. The public port was checked from a machine of the
   cluster, not from a second computer.
+- **Every pod machine can read the relay's token** (it is in the agent's environment, and root in the machine can read
+  it). It is one token for all pods, so any pod machine, and anyone who takes it from one, can connect through the relay
+  to any Service address. Do not count on NetworkPolicy to stop it, and do not run untrusted images on the virtual node.
+- The logs of finished pods are kept in `vx-kubelet`'s memory: a restart of it loses them.
 - `vx-kubelet` can read the cluster's Secrets and ConfigMaps, to fill pods' environments.
 
 ## Upgrading
 
-`CLUSTER_NAME`, which labels this cluster's machines, disks and ports on virtax, used to default to `default`. It now
-defaults to the UID of the `kube-system` namespace, so that two clusters on one virtax account cannot remove each
-other's. An install made before this and without `CLUSTER_NAME` must set `CLUSTER_NAME=default` to keep managing what it
-made.
+- `CLUSTER_NAME` used to default to `default`. It now defaults to the UID of the `kube-system` namespace. An install
+  made before this and without `CLUSTER_NAME` must set `CLUSTER_NAME=default` (`cluster=default` in the Secret) to keep
+  managing what it made.
+- Pod machines and boot disks now carry `cluster-uid`, and only those that do are collected. Ones made before are still
+  served while their pods exist, and are removed when their pods are deleted through `vx-kubelet`; any already left
+  behind must be removed by hand (`vx machine list`, `vx disk list`: label `vx-kubelet`, no `cluster-uid`).
+- Probes used to be ignored. Now a failing readiness probe takes a pod out of its Services, a failing liveness probe
+  replaces its machine, and a pod with a `startupProbe` or gRPC probe is refused. Check pods' probes before upgrading.
+- Points made before may hold data of pods that ran on the template. Make new ones, point the node classes at them (the
+  nodes are replaced), and remove the old points.
 
 ## Layout
 
