@@ -34,17 +34,27 @@ type Machines interface {
 	Get(ctx context.Context, name string) (virtax.Machine, error)
 	List(ctx context.Context) ([]virtax.Machine, error)
 	Terminate(ctx context.Context, name string) error
+	Deliver(ctx context.Context, name, path string, content []byte) error
+}
+
+// TokenPath is where a restored node waits for the token it joins with.
+const TokenPath = "/run/vxk-token"
+
+// Tokens makes a join token that is good for one node, for a short time.
+type Tokens interface {
+	Mint(ctx context.Context) (string, error)
 }
 
 type Provider struct {
 	kube     client.Client
 	machines Machines
+	tokens   Tokens
 }
 
 var _ cloudprovider.CloudProvider = (*Provider)(nil)
 
-func New(kube client.Client, machines Machines) *Provider {
-	return &Provider{kube: kube, machines: machines}
+func New(kube client.Client, machines Machines, tokens Tokens) *Provider {
+	return &Provider{kube: kube, machines: machines, tokens: tokens}
 }
 
 func (p *Provider) Name() string { return "virtax" }
@@ -122,6 +132,14 @@ func (p *Provider) Create(ctx context.Context, claim *v1.NodeClaim) (*v1.NodeCla
 	})
 	if err != nil {
 		return nil, cloudprovider.NewCreateError(err, "LaunchFailed", "virtax could not make the machine")
+	}
+	// The point holds no token: the new node is given its own once it runs.
+	token, err := p.tokens.Mint(ctx)
+	if err == nil {
+		err = p.machines.Deliver(ctx, m.Name, TokenPath, []byte(token))
+	}
+	if err != nil {
+		return nil, cloudprovider.NewCreateError(err, "JoinFailed", "the new node was not given its join token")
 	}
 	it := instanceType(shape)
 	out := toClaim(m)

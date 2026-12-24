@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	diskpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/disk"
+	fspb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/fs"
 	cmachine "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/machine"
 	pointpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/point"
 	machine "github.com/AryanMashalkar/vx-karpenter/internal/pb/machine"
@@ -51,6 +52,7 @@ type Client struct {
 	machines cmachine.MachineClient
 	disks    diskpb.DiskClient
 	points   pointpb.PointClient
+	files    fspb.FsClient
 	cluster  string
 	poll     time.Duration
 }
@@ -64,7 +66,10 @@ func Dial(api, key, cluster string) (*Client, error) {
 	bearer := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		return invoker(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+key), method, req, reply, cc, opts...)
 	}
-	conn, err := grpc.NewClient(api, grpc.WithTransportCredentials(creds), grpc.WithUnaryInterceptor(bearer))
+	streams := func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+		return streamer(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+key), desc, cc, method, opts...)
+	}
+	conn, err := grpc.NewClient(api, grpc.WithTransportCredentials(creds), grpc.WithUnaryInterceptor(bearer), grpc.WithStreamInterceptor(streams))
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +82,7 @@ func New(conn grpc.ClientConnInterface, cluster string) *Client {
 		machines: cmachine.NewMachineClient(conn),
 		disks:    diskpb.NewDiskClient(conn),
 		points:   pointpb.NewPointClient(conn),
+		files:    fspb.NewFsClient(conn),
 		cluster:  cluster,
 		poll:     100 * time.Millisecond,
 	}
@@ -247,4 +253,50 @@ func (c *Client) Terminate(ctx context.Context, name string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// Deliver writes a file, readable by root alone, into the machine of that name, waiting until it runs.
+func (c *Client) Deliver(ctx context.Context, name, path string, content []byte) error {
+	found, err := c.list(ctx, &machine.Matching{Name: &name, Labels: map[string]string{Owner: c.cluster}})
+	if err != nil {
+		return err
+	}
+	for _, m := range found {
+		if m.Name != name {
+			continue
+		}
+		for {
+			err := c.write(ctx, m.id, path, content)
+			if status.Code(err) != codes.FailedPrecondition {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(c.poll):
+			}
+		}
+	}
+	return ErrNotFound
+}
+
+func (c *Client) write(ctx context.Context, id, path string, content []byte) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := c.files.Write(ctx)
+	if err != nil {
+		return err
+	}
+	mode, size := uint32(0o600), uint64(len(content))
+	for _, r := range []*fspb.WriteRequest{
+		{Request: &fspb.WriteRequest_Start{Start: &fspb.WriteStart{Machine: id, Path: []byte(path), Mode: &mode, Size: &size}}},
+		{Request: &fspb.WriteRequest_Chunk{Chunk: &fspb.Chunk{Bytes: content}}},
+	} {
+		// A send that fails says only that the stream ended: CloseAndRecv says why.
+		if stream.Send(r) != nil {
+			break
+		}
+	}
+	_, err = stream.CloseAndRecv()
+	return err
 }

@@ -26,7 +26,7 @@ start() { # name memory mode server
   disk=$(vx disk copy "$BASE" --name "$1-boot" --json | jq -r .id)
   vx disk wait "$disk" >/dev/null
   id=$(vx machine create "$disk" --name "$1" --cpus 2 --memory "$2" --net "eth0=$NET" --json \
-    --command /bin/sh --command -c -- 'while [ ! -f /vxk-go ]; do sleep 0.1; done; /bin/sh /vxk-node.sh "$@"; echo "node.sh ended with $?"; sleep 3600' vxk "$3" "$4" "$TOKEN" | jq -r .id)
+    --command /bin/sh --command -c -- 'while [ ! -f /vxk-go ]; do sleep 0.1; done; /bin/sh /vxk-node.sh "$@"; echo "node.sh ended with $?"; sleep 3600' vxk "$3" "$4" "${JOIN:-$TOKEN}" | jq -r .id)
   timeout 180 vx machine wait "$id" running >/dev/null
   vx machine fs write "$id" /vxk-node.sh --input killtest/node.sh >/dev/null
   vx machine exec "$id" -- touch /vxk-go
@@ -51,7 +51,9 @@ ADDRESS=$(kubectl get node e2e-server -o 'jsonpath={.status.addresses[?(@.type==
 say "server ready at $ADDRESS"
 
 # The point: a node that has joined once, has the workload's image, and has forgotten who it was.
-TPL=$(start e2e-template 1G image "$ADDRESS")
+# The template joins with a token of its own, which is revoked before the snapshot: what the point holds is useless.
+PRIME=$(vx machine exec "$SERVER" -- sh -c 'k3s token create --ttl 15m' | tr -d '\r\n')
+TPL=$(JOIN=$PRIME start e2e-template 1G image "$ADDRESS")
 until_ok 300 node_ready e2e-template
 kubectl run prime --image=docker.io/library/busybox:1.37 --overrides='{"spec":{"nodeName":"e2e-template"}}' --command -- sleep 600 >/dev/null
 until_ok 180 kubectl wait --for=condition=Ready pod/prime --timeout=1s
@@ -59,6 +61,11 @@ kubectl delete pod prime --wait=true >/dev/null
 vx machine exec "$TPL" -- touch /run/vxk-stop
 until_ok 120 vx machine exec "$TPL" -- test -f /run/vxk-ready
 kubectl delete node e2e-template >/dev/null
+id=${PRIME##*::}
+kubectl delete secret -n kube-system "bootstrap-token-${id%%.*}" >/dev/null
+refused() { [[ $(curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $id" https://127.0.0.1:6443/api) == 401 ]]; }
+until_ok 30 refused
+say "the token the point was made with is refused"
 POINT=$(vx machine capture "$TPL" --name e2e-point --json | jq -r .id)
 vx point wait "$POINT" >/dev/null
 vx machine stop "$TPL" --force --wait >/dev/null

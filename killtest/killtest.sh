@@ -86,6 +86,16 @@ vx machine stop "$TPL" --force --wait >/dev/null
 
 ids=""
 for i in $(seq 1 "$FORKS"); do
+  # The fair comparison: a node booted from a disk that already has the images, as a prepared cloud image would.
+  # Its disk holds the script and the start file, so it is timed from "create", like the restored node.
+  b=$(vx disk copy "$PDISK" --name "vxk-baked$i-boot-$$" --json | jq -r .id); vx disk wait "$b" >/dev/null
+  t=$(now)
+  B=$(vx machine create "$b" --name "vxk-baked$i" --cpus 2 --memory 1G --net "eth0=$NET" --json \
+    --command /bin/sh --command -c -- '/bin/sh /vxk-node.sh "$@"; sleep 3600' vxk cold "$SRV" "$TOKEN" | jq -r .id)
+  until_ok 300 node_ready "vxk-baked$i"; say "baked$i node Ready: $(since "$t") s"
+  pod_on "vxk-baked$i" "baked$i-pod"; until_ok 180 pod_running "baked$i-pod"; say "baked$i pod Running: $(since "$t") s"
+  k delete pod "baked$i-pod" --wait=false >/dev/null; k delete node "vxk-baked$i" >/dev/null; drop "$B"
+
   d=$(vx disk copy "$PDISK" --name "vxk-fork$i-boot-$$" --json | jq -r .id); vx disk wait "$d" >/dev/null
   t=$(now)
   F=$(vx machine create "$d" --point "$POINT" --name "vxk-fork$i" --net "eth0=$NET" --json | jq -r .id)

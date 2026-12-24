@@ -54,6 +54,10 @@ template | image)
   while [ "$(hostname)" = "$born" ]; do sleep 0.05; done
   tr -d '-' </proc/sys/kernel/random/uuid >/etc/machine-id
   if [ "$mode" = image ]; then
+    # The point holds no token that still works. The controller writes this node's own here.
+    while [ ! -s /run/vxk-token ]; do sleep 0.05; done
+    token=$(cat /run/vxk-token)
+    rm -f /run/vxk-token
     # The provider id is how Karpenter knows its node; the taint keeps pods off until it has set the node up.
     join --kubelet-arg="provider-id=virtax://$(hostname)" --node-taint=karpenter.sh/unregistered:NoExecute
   fi

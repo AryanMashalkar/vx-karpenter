@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/operator"
 
+	"github.com/AryanMashalkar/vx-karpenter/internal/jointoken"
 	"github.com/AryanMashalkar/vx-karpenter/internal/provider"
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
 )
@@ -22,7 +23,7 @@ func main() {
 		cluster = "default"
 	}
 	machines := lo.Must(virtax.Dial(os.Getenv("VIRTAX_API"), os.Getenv("VIRTAX_API_KEY"), cluster))
-	bare := provider.New(op.GetClient(), machines)
+	bare := provider.New(op.GetClient(), machines, lo.Must(jointoken.New(op.GetClient(), op.GetConfig())))
 	decorated := overlay.Decorate(bare, op.GetClient(), op.InstanceTypeStore)
 	repair := lo.Must(health.NewRepairPolicyMatcher(ctx, decorated))
 	clusterState := state.NewCluster(op.Clock, op.GetClient(), decorated, state.WithRepairPolicyMatcher(repair))

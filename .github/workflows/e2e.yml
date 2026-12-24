@@ -30,7 +30,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Unit tests
-        run: go vet ./cmd/... ./internal/virtax ./internal/provider ./pkg/... && go test ./internal/... && go build ./cmd/vx-karpenter
+        run: go vet ./cmd/... ./internal/virtax ./internal/provider ./internal/jointoken ./pkg/... && go test ./internal/... && go build ./cmd/vx-karpenter
       - name: Let the installer reach this host over SSH
         run: |
           sudo apt-get update -qq

@@ -45,11 +45,22 @@ func (f fakeMachines) Terminate(_ context.Context, name string) error {
 	return nil
 }
 
+var delivered = map[string]string{}
+
+func (f fakeMachines) Deliver(_ context.Context, name, path string, content []byte) error {
+	delivered[name+":"+path] = string(content)
+	return nil
+}
+
+type fakeTokens struct{}
+
+func (fakeTokens) Mint(context.Context) (string, error) { return "secret-token", nil }
+
 func TestANodeClaimsLife(t *testing.T) {
 	ctx := context.Background()
 	class := &v1alpha1.VirtaxNodeClass{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: v1alpha1.VirtaxNodeClassSpec{Point: "pnt_1", Network: "net_1"}}
 	kube := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(class).Build()
-	p := New(kube, fakeMachines{})
+	p := New(kube, fakeMachines{}, fakeTokens{})
 	claim := &v1.NodeClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: "default-abc", Labels: map[string]string{v1.NodePoolLabelKey: "default"}},
 		Spec:       v1.NodeClaimSpec{NodeClassRef: &v1.NodeClassReference{Name: "default"}},
@@ -69,6 +80,9 @@ func TestANodeClaimsLife(t *testing.T) {
 		t.Fatalf("instance type %q", got)
 	}
 
+	if got := delivered["default-abc:/run/vxk-token"]; got != "secret-token" {
+		t.Fatalf("delivered %q", got)
+	}
 	claim.Status = made.Status
 	if d, err := p.GetDriftStatus(ctx, claim); err != nil || d != cloudprovider.NotDrifted {
 		t.Fatalf("drift %v %v", d, err)
