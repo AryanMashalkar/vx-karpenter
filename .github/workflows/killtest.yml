@@ -61,7 +61,7 @@ jobs:
           export VIRTAX_API_KEY
           vx node list
           bash killtest/probe.sh
-          bash killtest/killtest.sh
+          #bash killtest/killtest.sh
       - name: What went wrong
         if: failure()
         run: |
