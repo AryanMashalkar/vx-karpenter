@@ -56,6 +56,25 @@ func (w Workload) Wrapped() bool { return w.Restart != Always && len(w.Command) 
 
 const exitFile = "/tmp/.vx-exit"
 
+// wrapper is the shell script that runs a command and keeps its exit code in exitFile. It hands SIGTERM, by which
+// a machine is asked to stop, on to the command, and then ends as the command did.
+func wrapper(restart Restart, exitFile string) string {
+	// The command runs beside the shell, which would otherwise hold the signal back until the command ended. A wait
+	// the signal cuts short is waited again.
+	script := `mkdir -p /tmp; p=; stop=; trap 'stop=1; [ -n "$p" ] && kill -TERM $p 2>/dev/null' TERM
+run() { "$@" & p=$!; [ -n "$stop" ] && kill -TERM $p; while :; do wait $p; c=$?; kill -0 $p 2>/dev/null || break; done; p=; }
+`
+	if restart == OnFailure {
+		script += `while run "$@"; [ -z "$stop" ] && [ $c != 0 ]; do sleep 1; [ -n "$stop" ] && break; done
+`
+	} else {
+		script += `run "$@"
+`
+	}
+	// The machine stays up after the command, until the code has been read.
+	return script + `sync; echo $c >` + exitFile + `; [ -n "$stop" ] && exit $c; exec sleep 2147483647`
+}
+
 // State is what virtax says of a pod's machine.
 type State struct {
 	Name    string
@@ -91,13 +110,7 @@ func (c *Client) Run(ctx context.Context, w Workload) error {
 	}[w.Restart]
 	run := &machine.Run{Command: w.Command, Args: w.Args, WhenItEnds: &when}
 	if w.Wrapped() {
-		script := `"$@"; c=$?; sync; echo $c >` + exitFile
-		if w.Restart == OnFailure {
-			script = `until "$@"; do sleep 1; done; sync; echo 0 >` + exitFile
-		}
-		// The machine stays up after the program, until the code has been read.
-		script = "mkdir -p /tmp; " + script + "; exec sleep 2147483647"
-		run.Command, run.Args = []string{"/bin/sh", "-c", script, "vx"}, append(slices.Clone(w.Command), w.Args...)
+		run.Command, run.Args = []string{"/bin/sh", "-c", wrapper(w.Restart, exitFile), "vx"}, append(slices.Clone(w.Command), w.Args...)
 		when = machine.WhenItEnds_WHEN_IT_ENDS_STOP
 	}
 	if w.Workdir != "" {
