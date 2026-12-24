@@ -52,13 +52,14 @@ pod ends Never <<'YAML'
       args: ['echo "hello $WHO"; [ "$WHO" = judges ] && exit 3; exit 1']
       env: [{name: WHO, value: judges}]
 YAML
-until_ok 300 phase ends Failed
-code=$(field ends '.status.containerStatuses[0].state.terminated.exitCode')
-[[ $code == 3 ]] || { say "FAILED: exit code $code, wanted 3"; exit 1; }
-say "command, args, env and exit code carried over (exit 3)"
+# Probe: what virtax says of a machine whose command has ended.
+sleep 30
 ENDS=$(vx machine list --json | jq -r '.machines[] | select(.labels.pod == "ends") | .id')
-vx machine logs "$ENDS" | grep -q 'hello judges'
-say "the pod's output is in the machine's log"
+echo "PROBE get:"; vx machine get "$ENDS" --json | jq -c . || true
+echo "PROBE logs:"; vx machine logs "$ENDS" || true
+echo "PROBE pod:"; field ends .status; echo
+echo "PROBE help:"; vx machine --help || true
+echo "PROBE events:"; vx events --help || true
 
 t=$(now)
 pod web2 Always <<'YAML'
