@@ -4,8 +4,8 @@
 #   kubectl create secret generic virtax -n vx-system --from-literal=api=HOST:7400 --from-literal=key=API_KEY \
 #     --from-literal=network=NETWORK_ID            # the virtax network the cluster's nodes are on
 #   (api may be https://name; then add --from-file=ca=ca.pem if virtax's own CA signed it)
-# On k3s, start the server with --egress-selector-mode=cluster: by default its API server may not call a pod, which
-# is what kubectl logs and exec need.
+# On k3s, start the server with --egress-selector-mode=disabled: otherwise its API server looks for an agent's tunnel
+# to the virtual node, which has none, and kubectl logs and exec answer 502.
 # Then: kubectl apply -f install.yaml -f storage.yaml
 apiVersion: v1
 kind: ServiceAccount

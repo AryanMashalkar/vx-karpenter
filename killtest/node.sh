@@ -21,7 +21,7 @@ join() {
 case $mode in
 server)
   exec k3s server --token "$token" --tls-san "$server" \
-    --disable traefik --disable servicelb --disable metrics-server --disable-network-policy --egress-selector-mode=cluster
+    --disable traefik --disable servicelb --disable metrics-server --disable-network-policy --egress-selector-mode=disabled
   ;;
 cold)
   join
