@@ -15,11 +15,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: Unit tests
-        run: go vet ./cmd/... ./internal/virtax ./internal/provider ./pkg/... && go test ./internal/... && go build ./cmd/vx-karpenter
       - name: Probe the host
         run: |
           uname -r; nproc; free -h; df -h /
@@ -30,6 +25,12 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/share/swift /usr/local/share/powershell
           sudo docker system prune -af >/dev/null
           df -h /
+      # After the disk is freed: that removes the tool cache Go is installed in.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Unit tests
+        run: go vet ./cmd/... ./internal/virtax ./internal/provider ./pkg/... && go test ./internal/... && go build ./cmd/vx-karpenter
       - name: Let the installer reach this host over SSH
         run: |
           sudo apt-get update -qq
