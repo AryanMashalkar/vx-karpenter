@@ -37,7 +37,15 @@ pod web Always <<'YAML'
 YAML
 until_ok 300 phase web Running
 logged() { kubectl logs "$1" | grep -q "$2"; }
-until_ok 60 logged web 'start worker process'
+diagnose() {
+  set +e
+  ip=$(kubectl get pod -n vx-system -l app=vx-kubelet -o 'jsonpath={.items[0].status.podIP}')
+  echo "DIAG pod $ip"; kubectl get pods -n vx-system -o wide; kubectl get node virtax -o 'jsonpath={.status.addresses}{.status.daemonEndpoints}'; echo
+  kubectl logs -n vx-system deploy/vx-kubelet -c vx-kubelet --tail=40
+  vx machine exec "$SERVER" -- sh -c "wget -S -O- -T 3 https://$ip:10250/pods 2>&1; grep -i ':280A' /proc/net/tcp /proc/net/tcp6; ps | grep -v grep | grep -c vx-kubelet"
+  kubectl get csr
+}
+until_ok 60 logged web 'start worker process' || { diagnose; exit 1; }
 say "kubectl logs shows the pod's output"
 kubectl exec web -- nginx -v 2>&1 | grep -q 'nginx/1.29'
 [[ $(echo typed-here | kubectl exec -i web -- cat) == typed-here ]]
