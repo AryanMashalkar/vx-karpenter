@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/AryanMashalkar/vx-karpenter/internal/clustername"
 	"github.com/AryanMashalkar/vx-karpenter/internal/csi"
 	"github.com/AryanMashalkar/vx-karpenter/internal/kubelet"
 	"github.com/AryanMashalkar/vx-karpenter/internal/lb"
@@ -50,10 +51,6 @@ func main() {
 	if network == "" {
 		log.Fatal("VIRTAX_NETWORK is not set: the network pod machines join, which the cluster's nodes must be on")
 	}
-	machines, err := virtax.Dial(os.Getenv("VIRTAX_API"), os.Getenv("VIRTAX_API_KEY"), env("CLUSTER_NAME", "default"), []byte(os.Getenv("VIRTAX_CA")))
-	if err != nil {
-		log.Fatal(err)
-	}
 	// An empty KUBECONFIG means the program runs inside the cluster.
 	config, err := clientcmd.BuildConfigFromFlags("", os.Getenv("KUBECONFIG"))
 	if err != nil {
@@ -61,6 +58,14 @@ func main() {
 	}
 	config.QPS, config.Burst = 50, 100
 	client, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		log.Fatal(err)
+	}
+	cluster, err := clustername.Get(ctx, os.Getenv("CLUSTER_NAME"), client)
+	if err != nil {
+		log.Fatal(err)
+	}
+	machines, err := virtax.Dial(os.Getenv("VIRTAX_API"), os.Getenv("VIRTAX_API_KEY"), cluster, []byte(os.Getenv("VIRTAX_CA")))
 	if err != nil {
 		log.Fatal(err)
 	}

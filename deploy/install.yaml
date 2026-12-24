@@ -19,6 +19,8 @@ rules:
   - {apiGroups: [coordination.k8s.io], resources: [leases], verbs: [get, list, watch, create, update, patch]}
   - {apiGroups: [""], resources: [pods, pods/status], verbs: [get, list, watch, update, patch, delete]}
   - {apiGroups: [""], resources: [events], verbs: [get, list, watch, create, update, patch]}
+  # The cluster's name on virtax, when CLUSTER_NAME is not set.
+  - {apiGroups: [""], resources: [namespaces], resourceNames: [kube-system], verbs: [get]}
   # What a pod's environment may be filled from.
   - {apiGroups: [""], resources: [configmaps, secrets, services], verbs: [get, list, watch]}
   - {apiGroups: [""], resources: [services/status], verbs: [update, patch]}

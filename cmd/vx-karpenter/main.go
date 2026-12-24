@@ -5,12 +5,14 @@ import (
 	"os"
 
 	"github.com/samber/lo"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/overlay"
 	"sigs.k8s.io/karpenter/pkg/controllers"
 	"sigs.k8s.io/karpenter/pkg/controllers/node/health"
 	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/operator"
 
+	"github.com/AryanMashalkar/vx-karpenter/internal/clustername"
 	"github.com/AryanMashalkar/vx-karpenter/internal/jointoken"
 	"github.com/AryanMashalkar/vx-karpenter/internal/provider"
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
@@ -18,10 +20,7 @@ import (
 
 func main() {
 	ctx, op := operator.NewOperator()
-	cluster := os.Getenv("CLUSTER_NAME")
-	if cluster == "" {
-		cluster = "default"
-	}
+	cluster := lo.Must(clustername.Get(ctx, os.Getenv("CLUSTER_NAME"), kubernetes.NewForConfigOrDie(op.GetConfig())))
 	machines := lo.Must(virtax.Dial(os.Getenv("VIRTAX_API"), os.Getenv("VIRTAX_API_KEY"), cluster, []byte(os.Getenv("VIRTAX_CA"))))
 	bare := provider.New(op.GetClient(), machines, lo.Must(jointoken.New(op.GetClient(), op.GetConfig())))
 	decorated := overlay.Decorate(bare, op.GetClient(), op.InstanceTypeStore)
