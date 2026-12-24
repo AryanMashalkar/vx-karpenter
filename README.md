@@ -37,3 +37,28 @@ and each new node is handed its own, which expires after 10 minutes.
 
 `internal/provider` is Karpenter's CloudProvider, `internal/virtax` the virtax calls, `deploy/` the node class and an example.
 `proto/` holds virtax's API definitions (Apache-2.0, see `proto/LICENSE`); `hack/gen.sh` generates `internal/pb` from them.
+
+## Pods as virtax machines (`cmd/vx-kubelet`)
+
+A virtual kubelet: a node named `virtax` on which every pod is a virtax machine booted from its OCI image. It also
+gives Services of type LoadBalancer a public port of virtax, which sends to the Service's NodePort on a node.
+
+End to end on a one-server virtax cluster on a GitHub runner, 24 December 2026, one run (`e2e/pods.sh`):
+
+| What | Result |
+|---|---|
+| nginx pod Running, image not yet on the cluster | 15.9 s |
+| second nginx pod, image already there | 2.5 s |
+| reached by a cluster node, and through a ClusterIP Service | yes |
+| command, args, env and exit code of a job | carried over |
+| LoadBalancer public address answering (asked from a machine) | 1.9 s |
+| pods deleted, machines and disks removed | 30.6 s |
+
+### Limits
+
+- One container a pod; no init containers, volumes or probes.
+- `kubectl logs` needs the program to run where the API server can reach it (not done yet); `kubectl exec` is not built.
+- virtax does not report how a machine's program ended, so a job's command is run by `/bin/sh`, which keeps the
+  exit code. A job that gives no command, or whose image has no shell, is reported Failed (ExitCodeUnknown).
+- Pods cannot reach ClusterIP Services: there is no kube-proxy inside their machines.
+- The public port was checked from a machine of the cluster, not from a second computer.
