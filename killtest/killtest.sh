@@ -24,7 +24,7 @@ k() { vx machine exec "$SERVER" -- k3s kubectl "$@"; }
 until_ok() { # seconds, command...
   local end=$((SECONDS + $1)); shift
   until "$@" >/dev/null 2>&1; do
-    ((SECONDS < end)) || { echo "TIMEOUT: $*" >&2; return 1; }
+    ((SECONDS < end)) || { echo "TIMEOUT: $*" >&2; "$@" 2>&1 | tail -20 >&2; return 1; }
     sleep 0.2
   done
 }

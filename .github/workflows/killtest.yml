@@ -77,6 +77,9 @@ jobs:
             echo "=== $m"; vx machine get "$m" || true; vx machine logs "$m" 2>&1 | tail -120 || true
             vx machine exec "$m" -- tail -30 /var/log/prime.log 2>&1 || true
           done
+          for m in $(vx machine list --json | jq -r '.machines[].id'); do
+            vx machine exec "$m" -- sh -c 'env | head; k3s kubectl get nodes,pods -A -o wide' 2>&1 | tail -30 || true
+          done
           free -h; df -h /
       - name: Results
         if: always()
