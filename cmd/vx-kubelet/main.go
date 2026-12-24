@@ -122,6 +122,27 @@ func main() {
 			time.Sleep(500 * time.Millisecond)
 		}
 	}()
+	// Machines and disks left behind, as by pods deleted while this program was not running.
+	go func() {
+		for ctx.Err() == nil {
+			one, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			err := provider.Collect(one, name, func(ctx context.Context) ([]corev1.Pod, error) {
+				all, err := client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+				if err != nil {
+					return nil, err
+				}
+				return all.Items, nil
+			})
+			cancel()
+			if err != nil {
+				log.Print(err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Minute):
+			}
+		}
+	}()
 	balancer := &lb.Controller{Cloud: machines, Client: client, Network: network, Range: env("VIRTAX_PORT_RANGE", "ports")}
 	go func() {
 		for ctx.Err() == nil {

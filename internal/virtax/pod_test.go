@@ -266,3 +266,12 @@ func TestAFailedDiskIsRemovedAndNeverUsed(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnedGivesThePodOfEveryMachineAndBootDisk(t *testing.T) {
+	d := &podDisks{existing: []*machine.Disk{{Id: "dsk_1", Name: "a-boot", Labels: map[string]string{"uid": "1"}}, {Id: "dsk_2", Name: "b-boot", Labels: map[string]string{"uid": "2"}}}}
+	m := &podMachines{listed: []*cluster.Placed{{Id: "mch_1", Name: "a", Labels: map[string]string{"uid": "1"}}}}
+	got, err := dialPods(t, d, m).Owned(context.Background())
+	if err != nil || len(got) != 2 || got["a"] != "1" || got["b"] != "2" {
+		t.Fatal(got, err)
+	}
+}

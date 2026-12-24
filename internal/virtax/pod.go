@@ -225,6 +225,29 @@ func (c *Client) States(ctx context.Context) ([]State, error) {
 	return out, nil
 }
 
+// Owned gives every pod machine and boot disk of the cluster by the machine's name, with the uid of its pod.
+func (c *Client) Owned(ctx context.Context) (map[string]string, error) {
+	labels := map[string]string{PodOwner: c.cluster}
+	machines, err := c.list(ctx, &machine.Matching{Labels: labels})
+	if err != nil {
+		return nil, err
+	}
+	disks, err := c.disks.List(ctx, &diskpb.ListRequest{Matching: &machine.Matching{Labels: labels}})
+	if err != nil {
+		return nil, fmt.Errorf("listing disks: %w", err)
+	}
+	out := map[string]string{}
+	for _, d := range disks.GetDisks() {
+		if name, boot := strings.CutSuffix(d.GetName(), "-boot"); boot {
+			out[name] = d.GetLabels()["uid"]
+		}
+	}
+	for _, m := range machines {
+		out[m.Name] = m.Labels["uid"]
+	}
+	return out, nil
+}
+
 // Delete removes a pod's machine and disk. ErrNotFound once nothing is left.
 func (c *Client) Delete(ctx context.Context, name string) error {
 	return c.remove(ctx, PodOwner, name, false)

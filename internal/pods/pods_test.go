@@ -5,12 +5,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	utilexec "k8s.io/client-go/util/exec"
 
 	"github.com/virtual-kubelet/virtual-kubelet/node/api"
@@ -25,16 +29,38 @@ type fake struct {
 	discarded []string
 	exit      *int32
 	logs      string
+
+	mu          sync.Mutex
+	owned       map[string]string // machines and boot disks there are, by name, with their pod's uid
+	discardFail int               // how many discards fail
+	hang        string            // the machine whose exit code is never answered
 }
 
-func (f *fake) Exit(context.Context, string) (int32, bool, error) {
+func (f *fake) runs() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.ran)
+}
+
+func (f *fake) Owned(context.Context) (map[string]string, error) { return f.owned, nil }
+
+func (f *fake) Exit(ctx context.Context, name string) (int32, bool, error) {
+	if name == f.hang {
+		<-ctx.Done()
+		return 0, false, ctx.Err()
+	}
 	if f.exit == nil {
 		return 0, false, nil
 	}
 	return *f.exit, true, nil
 }
 
-func (f *fake) Run(_ context.Context, w virtax.Workload) error { f.ran = append(f.ran, w); return nil }
+func (f *fake) Run(_ context.Context, w virtax.Workload) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ran = append(f.ran, w)
+	return nil
+}
 func (f *fake) States(context.Context) ([]virtax.State, error) { return f.states, nil }
 func (f *fake) Delete(_ context.Context, n string) error {
 	f.deleted = append(f.deleted, n)
@@ -212,10 +238,55 @@ func TestAClaimedVolumeIsMountedInThePodsMachine(t *testing.T) {
 	}
 }
 
+// Claims that are bound only later.
+type later struct {
+	mu    sync.Mutex
+	disks claims
+}
+
+func (l *later) Disk(ctx context.Context, namespace, claim string) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.disks.Disk(ctx, namespace, claim)
+}
+
 func TestAPodWaitsForItsClaimToBeBound(t *testing.T) {
-	p, f, told := setup(t)
-	if err := p.CreatePod(context.Background(), withClaim("other")); err == nil || len(f.ran) != 0 || told() != nil {
-		t.Fatalf("err %v, ran %d", err, len(f.ran))
+	f, bound := &fake{}, &later{disks: claims{}}
+	p := New(f, "net1", bound)
+	p.Retry = time.Millisecond
+	told := make(chan *corev1.Pod, 1000)
+	p.NotifyPods(context.Background(), func(q *corev1.Pod) { told <- q })
+	// A job that never restarts would be Failed for good if this were an error.
+	if err := p.CreatePod(context.Background(), withClaim("data")); err != nil {
+		t.Fatal(err)
+	}
+	got := <-told
+	if got.Status.Phase != corev1.PodPending || !strings.Contains(got.Status.ContainerStatuses[0].State.Waiting.Message, "not bound") || f.runs() != 0 {
+		t.Fatalf("%+v, ran %d", got.Status, f.runs())
+	}
+	if q, err := p.GetPod(context.Background(), "default", "web"); err != nil || q.Status.Phase != corev1.PodPending {
+		t.Fatal(q, err)
+	}
+	bound.mu.Lock()
+	bound.disks["default/data"] = "dsk_7"
+	bound.mu.Unlock()
+	eventually(t, func() bool { return f.runs() == 1 })
+}
+
+func TestAPodDeletedWhileItWaitsIsNeverRun(t *testing.T) {
+	f, bound := &fake{}, &later{disks: claims{}}
+	p := New(f, "net1", bound)
+	p.Retry = time.Millisecond
+	p.CreatePod(context.Background(), withClaim("data"))
+	if err := p.DeletePod(context.Background(), withClaim("data")); err != nil {
+		t.Fatal(err)
+	}
+	bound.mu.Lock()
+	bound.disks["default/data"] = "dsk_7"
+	bound.mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	if f.runs() != 0 {
+		t.Fatal("ran after it was deleted")
 	}
 }
 
@@ -230,6 +301,10 @@ func TestAPartOfAVolumeIsNotSupported(t *testing.T) {
 }
 
 func (f *fake) Discard(_ context.Context, n string) error {
+	if f.discardFail > 0 {
+		f.discardFail--
+		return errors.New("the disk is still held")
+	}
 	f.discarded = append(f.discarded, n)
 	return nil
 }
@@ -264,5 +339,165 @@ func TestExecRunsInThePodsMachineAndSaysHowItEnded(t *testing.T) {
 	var exit utilexec.CodeExitError
 	if !errors.As(err, &exit) || exit.Code != 2 || f.ran[len(f.ran)-1].Name != "default-web-0b1c2d3e" {
 		t.Fatal(err, f.ran)
+	}
+}
+
+func eventually(t *testing.T, ok func() bool) {
+	t.Helper()
+	for range 2000 {
+		if ok() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("never happened")
+}
+
+func TestAFinishedJobIsReportedEvenWhenItsMachineCannotBeRemovedYet(t *testing.T) {
+	p, f, told := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	told()
+	f.states = []virtax.State{{Name: "default-web-0b1c2d3e", Running: true}}
+	f.exit, f.logs, f.discardFail = new(int32(0)), "hello\n", 1
+	p.Sync(ctx)
+	if got := told(); got == nil || got.Status.Phase != corev1.PodSucceeded {
+		t.Fatalf("%+v", got)
+	}
+	// The machine went, its disk did not.
+	f.states, f.logs = nil, ""
+	if err := p.Sync(ctx); err != nil || len(f.discarded) != 1 {
+		t.Fatal(err, f.discarded)
+	}
+	r, _ := p.GetContainerLogs(ctx, "default", "web", "c", api.ContainerLogOpts{})
+	if all, _ := io.ReadAll(r); string(all) != "hello\n" {
+		t.Fatalf("logs %q", all)
+	}
+	p.Sync(ctx)
+	if told() != nil || len(f.discarded) != 1 {
+		t.Fatal("done twice", f.discarded)
+	}
+}
+
+func TestAPodWhoseMachineIsGoneFailsAfterAFewLooks(t *testing.T) {
+	p, f, told := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	told()
+	up := []virtax.State{{Name: "default-web-0b1c2d3e", Running: true}}
+	f.states = up
+	p.Sync(ctx)
+	told()
+	// One miss that does not last is nothing.
+	f.states = nil
+	p.Sync(ctx)
+	f.states = up
+	p.Sync(ctx)
+	f.states = nil
+	for range lostAfter - 1 {
+		p.Sync(ctx)
+	}
+	if got := told(); got != nil {
+		t.Fatalf("too soon: %+v", got.Status)
+	}
+	p.Sync(ctx)
+	if got := told(); got == nil || got.Status.Phase != corev1.PodFailed || got.Status.Reason != "MachineLost" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestOneHungCallDoesNotFreezeTheOtherPods(t *testing.T) {
+	p, f, _ := setup(t)
+	p.Timeout = 10 * time.Millisecond
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	other := pod()
+	other.Name, other.UID = "other", "99999999-bbbb"
+	p.CreatePod(ctx, other)
+	f.hang = "default-web-0b1c2d3e"
+	f.states = []virtax.State{{Name: f.hang, Running: true}, {Name: "default-other-99999999", Running: true}}
+	done := make(chan error)
+	go func() { done <- p.Sync(ctx) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the hung call was not reported")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("still waiting")
+	}
+	if q, _ := p.GetPod(ctx, "default", "other"); q.Status.Phase != corev1.PodRunning {
+		t.Fatal(q.Status.Phase)
+	}
+}
+
+func TestAStatusReadForAnEarlierPodOfTheNameIsDropped(t *testing.T) {
+	p, _, told := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	old, _ := p.GetPod(ctx, "default", "web")
+	next := pod()
+	next.UID = "22222222-cccc"
+	p.DeletePod(ctx, pod())
+	p.CreatePod(ctx, next)
+	told()
+	if err := p.update(ctx, old, virtax.State{Running: true}); err != nil {
+		t.Fatal(err)
+	}
+	q, _ := p.GetPod(ctx, "default", "web")
+	if q.UID != next.UID || told() != nil {
+		t.Fatalf("the earlier pod came back: %s", q.UID)
+	}
+}
+
+func TestAPodMadeAgainUnderTheSameNameGetsItsOwnMachine(t *testing.T) {
+	p, f, _ := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	next := pod()
+	next.UID = "22222222-cccc"
+	// virtual-kubelet finds a pod of the name, so it calls this and not CreatePod.
+	if err := p.UpdatePod(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	q, _ := p.GetPod(ctx, "default", "web")
+	if q.UID != next.UID || !slices.Equal(f.deleted, []string{"default-web-0b1c2d3e"}) || f.ran[1].Name != "default-web-22222222" {
+		t.Fatal(q.UID, f.deleted, f.ran)
+	}
+}
+
+func TestMachinesAndDisksNoPodHasAreRemoved(t *testing.T) {
+	p, f, _ := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	api := func(name, uid, node string, phase corev1.PodPhase) corev1.Pod {
+		q := pod()
+		q.Name, q.UID, q.Spec.NodeName, q.Status.Phase = name, types.UID(uid), node, phase
+		return *q
+	}
+	f.owned = map[string]string{
+		"default-web-0b1c2d3e": "0b1c2d3e-aaaa", // known and wanted
+		"default-gone-1":       "1",             // its pod is no more
+		"default-made-2":       "2",             // being made: the pod is there
+		"default-done-3":       "3",             // finished before a restart
+		"default-done-4":       "4",             // finished on another node
+		"unlabelled":           "",
+	}
+	listed := []corev1.Pod{
+		api("web", "0b1c2d3e-aaaa", "virtax", corev1.PodRunning),
+		api("made", "2", "virtax", corev1.PodPending),
+		api("done", "3", "virtax", corev1.PodSucceeded),
+		api("done", "4", "other", corev1.PodSucceeded),
+	}
+	if err := p.Collect(ctx, "virtax", func(context.Context) ([]corev1.Pod, error) { return listed, nil }); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(f.deleted)
+	if !slices.Equal(f.deleted, []string{"default-done-3", "default-gone-1"}) {
+		t.Fatal(f.deleted)
+	}
+	f.deleted = nil
+	if err := p.Collect(ctx, "virtax", func(context.Context) ([]corev1.Pod, error) { return nil, errors.New("no API server") }); err == nil || len(f.deleted) != 0 {
+		t.Fatal(err, f.deleted)
 	}
 }
