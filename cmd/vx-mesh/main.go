@@ -42,15 +42,28 @@ func serveRelay(services string) error {
 	if err != nil {
 		return err
 	}
-	key := os.Getenv("VIRTAX_API_KEY")
-	if key == "" {
-		return fmt.Errorf("VIRTAX_API_KEY is not set")
+	token := os.Getenv(mesh.TokenEnv)
+	if token == "" {
+		return fmt.Errorf("%s is not set", mesh.TokenEnv)
 	}
-	l, err := net.Listen("tcp", ":"+strconv.Itoa(mesh.RelayPort))
+	address, err := relayAddress(os.Getenv("HOST_IP"))
 	if err != nil {
 		return err
 	}
-	return (&mesh.Relay{Token: mesh.Token(key), Allowed: allowed}).Serve(l)
+	l, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	return (&mesh.Relay{Token: token, Allowed: allowed}).Serve(l)
+}
+
+// relayAddress is the node's own address, at which pod machines reach it. The relay is on the node's network:
+// listening on every address would also open it to whatever reaches the node from outside.
+func relayAddress(host string) (string, error) {
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+		return "", fmt.Errorf("HOST_IP %q is not the node's address", host)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(mesh.RelayPort)), nil
 }
 
 func serveAgent(relay, services, dns, namespace string) error {

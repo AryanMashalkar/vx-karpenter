@@ -40,6 +40,20 @@ metadata: {name: vx-kubelet}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: vx-kubelet}
 subjects: [{kind: ServiceAccount, name: vx-kubelet, namespace: vx-system}]
 ---
+# The Secret vx-mesh, by which the relay is given its token. A Secret cannot be named in a rule for creating it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vx-kubelet, namespace: vx-system}
+rules:
+  - {apiGroups: [""], resources: [secrets], verbs: [create]}
+  - {apiGroups: [""], resources: [secrets], resourceNames: [vx-mesh], verbs: [update]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vx-kubelet, namespace: vx-system}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vx-kubelet}
+subjects: [{kind: ServiceAccount, name: vx-kubelet, namespace: vx-system}]
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: vx-kubelet, namespace: vx-system}
@@ -71,8 +85,10 @@ spec:
           volumeMounts: [{name: csi, mountPath: /csi}]
       volumes: [{name: csi, emptyDir: {}}]
 ---
-# The relay: how pod machines reach ClusterIP Services. It runs on a real node, where kube-proxy does, and takes only
-# connections that show a token derived from the virtax API key.
+# The relay: how pod machines reach ClusterIP Services. It runs on a real node, where kube-proxy does, listens at
+# that node's internal address, and takes only connections that show a token derived from the virtax API key. It is
+# given the token, not the key: vx-kubelet keeps it in the Secret vx-mesh, which the relay waits for. After the key
+# is changed, restart the relay.
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: vx-relay, namespace: vx-system}
@@ -90,4 +106,5 @@ spec:
           image: ghcr.io/aryanmashalkar/vx-kubelet:latest
           command: [/vx-mesh, relay, -services, 10.43.0.0/16]
           env:
-            - {name: VIRTAX_API_KEY, valueFrom: {secretKeyRef: {name: virtax, key: key}}}
+            - {name: VX_MESH_TOKEN, valueFrom: {secretKeyRef: {name: vx-mesh, key: token}}}
+            - {name: HOST_IP, valueFrom: {fieldRef: {fieldPath: status.hostIP}}}

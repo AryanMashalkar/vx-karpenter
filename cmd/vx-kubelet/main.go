@@ -20,6 +20,7 @@ import (
 	"github.com/virtual-kubelet/virtual-kubelet/node"
 	"github.com/virtual-kubelet/virtual-kubelet/node/nodeutil"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -74,7 +75,19 @@ func main() {
 	if program, err := os.ReadFile(env("MESH_BINARY", "/vx-mesh")); err != nil {
 		log.Printf("pods cannot reach ClusterIP Services: %v", err)
 	} else {
-		provider.Join = join(machines, client, program, mesh.Token(os.Getenv("VIRTAX_API_KEY")))
+		token := mesh.Token(os.Getenv("VIRTAX_API_KEY"))
+		provider.Join = join(machines, client, program, token)
+		// The relay is given the token alone, never the API key.
+		go func() {
+			for ctx.Err() == nil {
+				err := publish(ctx, client, env("POD_NAMESPACE", "vx-system"), token)
+				if err == nil {
+					return
+				}
+				log.Printf("the relay has no token yet: %v", err)
+				time.Sleep(5 * time.Second)
+			}
+		}()
 	}
 	// The CSI driver, served for the external-provisioner beside this program.
 	if socket := os.Getenv("CSI_SOCKET"); socket != "" {
@@ -155,6 +168,17 @@ func main() {
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Fatal(err)
 	}
+}
+
+// publish keeps the Secret that the relay reads its token from.
+func publish(ctx context.Context, client kubernetes.Interface, namespace, token string) error {
+	secrets := client.CoreV1().Secrets(namespace)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "vx-mesh"}, Data: map[string][]byte{"token": []byte(token)}}
+	_, err := secrets.Create(ctx, secret, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	}
+	return err
 }
 
 // join gives what puts the agent in a pod's machine.
