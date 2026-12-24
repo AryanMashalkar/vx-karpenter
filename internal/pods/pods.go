@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 	"sync"
+	"time"
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
@@ -56,6 +58,10 @@ type Provider struct {
 	network  string
 	claims   Claims
 
+	// Join, if set, makes the cluster's Services reachable from a pod's machine. It is tried again until it works.
+	Join  func(ctx context.Context, machine, namespace string) error
+	Retry time.Duration
+
 	mu     sync.Mutex
 	pods   map[string]*corev1.Pod // by namespace/name
 	logs   map[string]string      // of finished pods, whose machines are gone
@@ -64,7 +70,7 @@ type Provider struct {
 
 // New gives a provider whose pod machines join the network.
 func New(machines Machines, network string, claims Claims) *Provider {
-	return &Provider{machines: machines, network: network, claims: claims, pods: map[string]*corev1.Pod{}, logs: map[string]string{}, notify: func(*corev1.Pod) {}}
+	return &Provider{Retry: time.Second, machines: machines, network: network, claims: claims, pods: map[string]*corev1.Pod{}, logs: map[string]string{}, notify: func(*corev1.Pod) {}}
 }
 
 // MachineName is what the machine of a pod is called.
@@ -172,7 +178,35 @@ func (p *Provider) CreatePod(ctx context.Context, pod *corev1.Pod) error {
 	p.pods[key(pod.Namespace, pod.Name)] = pod
 	p.mu.Unlock()
 	p.tell(pod)
+	if p.Join != nil {
+		go p.join(key(pod.Namespace, pod.Name), MachineName(pod), pod.Namespace)
+	}
 	return nil
+}
+
+// join keeps trying for as long as the pod is there, up to two minutes: its machine takes a moment to come up.
+func (p *Provider) join(k, machine, namespace string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	for {
+		p.mu.Lock()
+		pod, there := p.pods[k]
+		wanted := there && MachineName(pod) == machine && !finished(pod)
+		p.mu.Unlock()
+		if !wanted {
+			return
+		}
+		err := p.Join(ctx, machine, namespace)
+		if err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			log.Printf("pod %s has no way to the cluster's Services: %v", k, err)
+			return
+		case <-time.After(p.Retry):
+		}
+	}
 }
 
 // UpdatePod does nothing: a pod's machine is not changed once it is made.

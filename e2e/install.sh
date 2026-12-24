@@ -63,6 +63,36 @@ until_ok 300 phase job Succeeded
 logged job the-job-ran
 say "a finished job keeps its logs"
 
+# Services by name from a pod machine: one backed by a pod of the real node, whose address a machine cannot reach, on a
+# port other than the container's, and one backed by a pod machine.
+kubectl create deployment api --image=docker.io/library/nginx:1.29 >/dev/null
+kubectl expose deployment api --port 8000 --target-port 80 >/dev/null
+kubectl expose pod web --name web-inside --port 80 >/dev/null
+kubectl rollout status deployment api --timeout=180s >/dev/null
+pod client Always <<'YAML'
+    - name: c
+      image: docker.io/library/busybox:1.37
+      command: [sleep, "3600"]
+YAML
+until_ok 180 phase client Running
+calls() { kubectl exec client -- wget -qO- -T 3 "http://$1" | grep -q 'Welcome to nginx'; }
+mesh_diagnose() {
+  set +e
+  kubectl get pods,svc -A -o wide
+  kubectl logs -n vx-system deploy/vx-kubelet -c vx-kubelet --tail=20
+  kubectl logs -n vx-system deploy/vx-relay --tail=20
+  kubectl exec client -- sh -c 'cat /etc/resolv.conf; ls -l /.vx-mesh; ps; nslookup api.default.svc.cluster.local'
+}
+t=$(now)
+until_ok 60 calls api:8000 || { mesh_diagnose; exit 1; }
+say "a pod machine calls a Service by name, $(since "$t") s after it was Running"
+calls api.default.svc.cluster.local:8000
+calls web-inside
+say "by full name too, and a Service whose pod is a machine"
+kubectl delete deployment api >/dev/null
+kubectl delete service api web-inside >/dev/null
+kubectl delete pod client --wait=false >/dev/null
+
 kubectl apply -f - >/dev/null <<'YAML'
 apiVersion: v1
 kind: PersistentVolumeClaim

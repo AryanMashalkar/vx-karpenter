@@ -59,9 +59,33 @@ spec:
             - {name: VIRTAX_CA, valueFrom: {secretKeyRef: {name: virtax, key: ca, optional: true}}}
             - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
             - {name: CSI_SOCKET, value: /csi/csi.sock}
+            - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+            # The cluster's Service addresses: k3s's default, kubeadm's is 10.96.0.0/12.
+            - {name: SERVICE_CIDR, value: 10.43.0.0/16}
           volumeMounts: [{name: csi, mountPath: /csi}]
         - name: csi-provisioner
           image: registry.k8s.io/sig-storage/csi-provisioner:v6.4.1
           args: [--csi-address=/csi/csi.sock]
           volumeMounts: [{name: csi, mountPath: /csi}]
       volumes: [{name: csi, emptyDir: {}}]
+---
+# The relay: how pod machines reach ClusterIP Services. It runs on a real node, where kube-proxy does, and takes only
+# connections that show a token derived from the virtax API key.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: vx-relay, namespace: vx-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: vx-relay}}
+  template:
+    metadata: {labels: {app: vx-relay}}
+    spec:
+      hostNetwork: true
+      automountServiceAccountToken: false
+      containers:
+        - name: vx-relay
+          image: ghcr.io/aryanmashalkar/vx-kubelet:latest
+          command: [/vx-mesh, relay, -services, 10.43.0.0/16]
+          env:
+            - {name: VIRTAX_API_KEY, valueFrom: {secretKeyRef: {name: virtax, key: key}}}

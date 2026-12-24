@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/AryanMashalkar/vx-karpenter/internal/csi"
 	"github.com/AryanMashalkar/vx-karpenter/internal/kubelet"
 	"github.com/AryanMashalkar/vx-karpenter/internal/lb"
+	"github.com/AryanMashalkar/vx-karpenter/internal/mesh"
 	"github.com/AryanMashalkar/vx-karpenter/internal/pods"
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
 )
@@ -63,6 +65,12 @@ func main() {
 		log.Fatal(err)
 	}
 	provider := pods.New(machines, network, csi.Claims{Client: client})
+	// Pod machines have no kube-proxy: an agent put in each reaches Services through the relay on a real node.
+	if program, err := os.ReadFile(env("MESH_BINARY", "/vx-mesh")); err != nil {
+		log.Printf("pods cannot reach ClusterIP Services: %v", err)
+	} else {
+		provider.Join = join(machines, client, program, mesh.Token(os.Getenv("VIRTAX_API_KEY")))
+	}
 	// The CSI driver, served for the external-provisioner beside this program.
 	if socket := os.Getenv("CSI_SOCKET"); socket != "" {
 		go func() {
@@ -120,6 +128,33 @@ func main() {
 	}()
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Fatal(err)
+	}
+}
+
+// join gives what puts the agent in a pod's machine.
+func join(machines *virtax.Client, client kubernetes.Interface, program []byte, token string) func(context.Context, string, string) error {
+	services, namespace := env("SERVICE_CIDR", "10.43.0.0/16"), env("POD_NAMESPACE", "vx-system")
+	return func(ctx context.Context, machine, podNamespace string) error {
+		relays, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "app=vx-relay"})
+		if err != nil {
+			return err
+		}
+		var relay string
+		for _, p := range relays.Items {
+			if p.Status.Phase == corev1.PodRunning && p.Status.HostIP != "" {
+				relay = net.JoinHostPort(p.Status.HostIP, strconv.Itoa(mesh.RelayPort))
+			}
+		}
+		if relay == "" {
+			return fmt.Errorf("no vx-relay pod is running in %s", namespace)
+		}
+		dns, err := client.CoreV1().Services("kube-system").Get(ctx, "kube-dns", metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		return machines.Join(ctx, machine, program,
+			[]string{"agent", "-relay", relay, "-services", services, "-dns", dns.Spec.ClusterIP, "-namespace", podNamespace},
+			map[string]string{mesh.TokenEnv: token})
 	}
 }
 
