@@ -1,0 +1,16 @@
+k3s image: docker.io/rancher/k3s:v1.37.4-k3s1   date: 2026-12-24T07:22:37Z
+server ready
+server address: 10.64.0.2
+cold node Ready: 9.36 s
+cold pod Running: 25.60 s
+point ready: pnt_acdc31c7bc01515464f6
+fork1 node Ready: 4.91 s
+fork1 pod Running: 6.85 s
+fork1 pod network across nodes: ok
+fork2 node Ready: 4.84 s
+fork2 pod Running: 6.66 s
+fork2 pod network across nodes: ok
+fork3 node Ready: 4.82 s
+fork3 pod Running: 6.66 s
+fork3 pod network across nodes: ok
+distinct machine-ids: 3 of 3
