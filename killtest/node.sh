@@ -9,6 +9,7 @@ mkdir -p /sys/fs/cgroup/init
 for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo "$p" >/sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true; done
 for c in $(cat /sys/fs/cgroup/cgroup.controllers); do echo "+$c" >/sys/fs/cgroup/cgroup.subtree_control || true; done
 mount --make-rshared /
+mkdir -p /var/log
 mode=$1 server=$2 token=$3
 export PATH="$PATH:/bin/aux"
 
