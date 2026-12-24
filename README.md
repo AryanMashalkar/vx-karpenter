@@ -5,13 +5,27 @@ Built during the virtax holiday hackathon (21 December 2026 to 2 January 2027).
 
 ## What has been run
 
-On one GitHub-hosted runner with a one-server virtax cluster, 24 December 2026 (`e2e/e2e.sh`, 5 rounds in one run):
+One GitHub-hosted runner with a one-server virtax cluster, 24 December 2026.
 
-- 2 pending pods to 2 Running on 2 new nodes: median **17.0 s**, fastest 16.1 s, slowest 18.6 s.
-- Scaled to 0: both nodes and their machines removed after 64 to 74 s.
+End to end (`e2e/e2e.sh`, 5 rounds in one run):
 
-The make-or-break test (`killtest/`) compares one node: Ready 4.9 s restored against 9.4 s cold.
-The restored node already holds the pod's image and the cold one pulls it, so pod start times are not like for like.
+- 2 pending pods to 2 Running on 2 new nodes: median **14.5 s**, fastest 13.6 s, slowest 15.7 s.
+- Scaled to 0: both nodes and their machines removed after 56 to 66 s.
+
+One node at a time (`killtest/`, 3 of each in one run), against a node booted from a disk that already has the images:
+
+| | Prepared disk, booted | Restored from a point |
+|---|---|---|
+| Node Ready | 6.7 to 7.2 s | 6.4 to 7.8 s |
+| Pod Running | 20.1 to 20.3 s | 8.5 to 9.8 s |
+
+Restoring does not make a node Ready sooner than a prepared disk does; the difference is in the first pod.
+Why the booted node takes 13 s from Ready to a running pod has not been found yet, so treat that row with care.
+
+## Join tokens
+
+The point holds no working token. It is made with a bootstrap token that is revoked before the capture,
+and each new node is handed its own, which expires after 10 minutes.
 
 ## Not done yet
 
