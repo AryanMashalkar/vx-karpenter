@@ -68,15 +68,16 @@ YAML
 until_ok 300 phase works Succeeded
 say "a job that succeeds: Succeeded after $(since "$t") s"
 
-# A LoadBalancer Service gets a public port of virtax, reached from outside the cluster.
+# A LoadBalancer Service gets a public port of virtax, on the host's own address.
+# It is asked from a machine: on a single server the host's own connections never pass the card the public ports
+# are on, and there is no second computer.
 t=$(now)
 kubectl expose pod web --name web-public --port 80 --type LoadBalancer >/dev/null
 public() { [[ -n $(kubectl get service web-public -o 'jsonpath={.status.loadBalancer.ingress[0].ip}') ]]; }
 until_ok 60 public
 OUT=$(kubectl get service web-public -o 'jsonpath={.status.loadBalancer.ingress[0].ip}:{.status.loadBalancer.ingress[0].ports[0].port}')
-outside() { curl -sf -m 3 "http://$OUT" | grep -q 'Welcome to nginx'; }
-until_ok 60 outside
-say "LoadBalancer: http://$OUT answers from outside the cluster after $(since "$t") s"
+until_ok 60 page "$OUT"
+say "LoadBalancer: the public address http://$OUT answers after $(since "$t") s"
 kubectl delete service web-public >/dev/null
 released() { [[ $(vx port list --json | jq '.ports | length') == 0 ]]; }
 until_ok 30 released
