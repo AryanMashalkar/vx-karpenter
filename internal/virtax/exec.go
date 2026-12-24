@@ -28,6 +28,11 @@ func (c *Client) Exec(ctx context.Context, name string, cmd Command) (int, error
 	if err != nil {
 		return 0, err
 	}
+	return c.exec(ctx, id, name, cmd)
+}
+
+// exec is Exec for the machine with that id, which errors call name.
+func (c *Client) exec(ctx context.Context, id, name string, cmd Command) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := c.inside.Exec(ctx)

@@ -290,19 +290,19 @@ func (c *Client) Deliver(ctx context.Context, name, path string, content []byte)
 		if m.Name != name {
 			continue
 		}
-		for {
-			err := c.write(ctx, m.id, path, content)
-			if status.Code(err) != codes.FailedPrecondition {
-				return err
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(c.poll):
-			}
-		}
+		return c.Write(ctx, m.id, path, content)
 	}
 	return ErrNotFound
+}
+
+// pause waits a moment before asking virtax again.
+func (c *Client) pause(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(c.poll):
+		return nil
+	}
 }
 
 func (c *Client) write(ctx context.Context, id, path string, content []byte) error {
