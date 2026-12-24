@@ -37,7 +37,7 @@ start() { # name disk mode
   local id
   id=$(vx machine create "$2" --name "$1" --cpus 2 --memory "${MEM:-1G}" --net "eth0=$NET" --json \
     --command /bin/sh --command -c -- 'while [ ! -f /vxk-go ]; do sleep 0.1; done; exec /bin/sh /vxk-node.sh "$@"' vxk "$3" vxk-server "$TOKEN" | jq -r .id)
-  vx machine wait "$id" >/dev/null
+  vx machine wait "$id" running >/dev/null
   vx machine fs write "$id" /vxk-node.sh --input ./node.sh >/dev/null
   vx machine exec "$id" -- touch /vxk-go
   echo "$id"
