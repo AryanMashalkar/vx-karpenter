@@ -83,6 +83,7 @@ type Provider struct {
 
 // start is the trying, again and again, to make one pod's machine.
 type start struct {
+	uid  types.UID
 	stop context.CancelFunc
 	done chan struct{}
 }
@@ -194,7 +195,7 @@ func (p *Provider) CreatePod(ctx context.Context, pod *corev1.Pod) error {
 	var s *start
 	var again context.Context
 	if err != nil {
-		s = &start{done: make(chan struct{})}
+		s = &start{uid: pod.UID, done: make(chan struct{})}
 		again, s.stop = context.WithCancel(context.Background())
 		p.starting[k] = s
 	}
@@ -261,16 +262,18 @@ func (p *Provider) retry(ctx context.Context, s *start, k string, pod *corev1.Po
 	}
 }
 
-// halt ends the trying to start the pod of that key, and waits until it has ended.
-func (p *Provider) halt(k string) {
+// halt ends the trying to start the pod of that key and uid, and waits until it has ended.
+func (p *Provider) halt(k string, uid types.UID) {
 	p.mu.Lock()
 	s := p.starting[k]
+	if s == nil || s.uid != uid {
+		p.mu.Unlock()
+		return
+	}
 	delete(p.starting, k)
 	p.mu.Unlock()
-	if s != nil {
-		s.stop()
-		<-s.done
-	}
+	s.stop()
+	<-s.done
 }
 
 func (p *Provider) started(k string, pod *corev1.Pod) {
@@ -318,7 +321,7 @@ func (p *Provider) UpdatePod(ctx context.Context, pod *corev1.Pod) error {
 	if !ok || known.UID == pod.UID {
 		return nil
 	}
-	p.halt(k)
+	p.halt(k, known.UID)
 	if err := p.machines.Delete(ctx, MachineName(known)); err != nil && !errors.Is(err, virtax.ErrNotFound) {
 		return err
 	}
@@ -348,7 +351,7 @@ func (p *Provider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
 		pod = known
 	}
 	p.mu.Unlock()
-	p.halt(k)
+	p.halt(k, pod.UID)
 	if err := p.machines.Delete(ctx, MachineName(pod)); err != nil && !errors.Is(err, virtax.ErrNotFound) {
 		return err
 	}

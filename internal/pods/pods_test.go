@@ -501,3 +501,20 @@ func TestMachinesAndDisksNoPodHasAreRemoved(t *testing.T) {
 		t.Fatal(err, f.deleted)
 	}
 }
+
+func TestDeletingAnEarlierPodDoesNotStopTheNewOneStarting(t *testing.T) {
+	f, bound := &fake{}, &later{disks: claims{}}
+	p := New(f, "net1", bound)
+	p.Retry = time.Millisecond
+	ctx := context.Background()
+	p.CreatePod(ctx, withClaim("data"))
+	earlier := pod()
+	earlier.UID = "11111111-zzzz"
+	if err := p.DeletePod(ctx, earlier); err != nil {
+		t.Fatal(err)
+	}
+	bound.mu.Lock()
+	bound.disks["default/data"] = "dsk_7"
+	bound.mu.Unlock()
+	eventually(t, func() bool { return f.runs() == 1 })
+}
