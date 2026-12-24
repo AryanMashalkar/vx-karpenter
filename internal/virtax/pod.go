@@ -1,0 +1,201 @@
+package virtax
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	cluster "github.com/AryanMashalkar/vx-karpenter/internal/pb/cluster"
+	diskpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/disk"
+	insidepb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/inside"
+	cmachine "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/machine"
+	machine "github.com/AryanMashalkar/vx-karpenter/internal/pb/machine"
+)
+
+// PodOwner is the label on the machines and disks that are pods. It differs from Owner, so that the autoscaler
+// never takes a pod's machine for a node.
+const PodOwner = "vx-kubelet"
+
+// Restart says what virtax does when a pod's program ends.
+type Restart int
+
+const (
+	Never Restart = iota
+	Always
+	OnFailure
+)
+
+// Workload is one container to run as a machine of its own.
+type Workload struct {
+	Name, Image   string
+	Command, Args []string
+	Workdir       string
+	Env           map[string]string
+	CPUs          uint32
+	Memory        uint64 // bytes
+	Restart       Restart
+	Network       string
+	Labels        map[string]string
+}
+
+// State is what virtax says of a pod's machine.
+type State struct {
+	Name    string
+	Labels  map[string]string
+	Running bool
+	// Ended is set once the program in the machine has ended and the machine has stopped.
+	Ended    bool
+	ExitCode int32
+	Signal   string
+	Waiting  string
+	Address  string
+}
+
+// Run makes a machine that runs the workload from its image. It may be called again with the same name.
+func (c *Client) Run(ctx context.Context, w Workload) error {
+	if _, err := c.pod(ctx, w.Name); !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	labels := map[string]string{PodOwner: c.cluster}
+	for k, v := range w.Labels {
+		labels[k] = v
+	}
+	disk, err := c.imageDisk(ctx, w, labels)
+	if err != nil {
+		return err
+	}
+	when := map[Restart]machine.WhenItEnds{
+		Never:     machine.WhenItEnds_WHEN_IT_ENDS_STOP,
+		Always:    machine.WhenItEnds_WHEN_IT_ENDS_RESTART,
+		OnFailure: machine.WhenItEnds_WHEN_IT_ENDS_RESTART_ON_FAILURE,
+	}[w.Restart]
+	run := &machine.Run{Command: w.Command, Args: w.Args, WhenItEnds: &when}
+	if w.Workdir != "" {
+		run.Workdir = &w.Workdir
+	}
+	env := map[string]*machine.EnvValue{}
+	for k, v := range w.Env {
+		env[k] = &machine.EnvValue{EnvValue: &machine.EnvValue_Value{Value: v}}
+	}
+	_, err = c.machines.Create(ctx, &cmachine.CreateRequest{
+		Start: &machine.Start{From: &machine.Start_Oci{Oci: &machine.FromOci{
+			Disk:   disk,
+			Size:   &machine.Size{Cpus: w.CPUs, Memory: w.Memory},
+			Inside: &machine.Inside{Run: run, Environment: &machine.Environment{Env: env}},
+		}}},
+		Described: &machine.Described{Name: &w.Name, Labels: &machine.Labels{Labels: labels}},
+		Devices:   []*machine.Device{netDevice(w.Network)},
+	})
+	if err != nil {
+		return fmt.Errorf("creating machine %s: %w", w.Name, err)
+	}
+	return nil
+}
+
+// imageDisk returns a ready disk made of the workload's image.
+func (c *Client) imageDisk(ctx context.Context, w Workload, labels map[string]string) (string, error) {
+	name := w.Name + "-boot"
+	list, err := c.disks.List(ctx, &diskpb.ListRequest{Matching: &machine.Matching{Name: &name, Labels: map[string]string{PodOwner: c.cluster}}})
+	if err != nil {
+		return "", fmt.Errorf("listing disks: %w", err)
+	}
+	var id string
+	if len(list.GetDisks()) > 0 {
+		id = list.GetDisks()[0].GetId()
+	} else {
+		d, err := c.disks.FromImage(ctx, &diskpb.FromImageRequest{Image: w.Image, Described: &machine.Described{Name: &name, Labels: &machine.Labels{Labels: labels}}})
+		if err != nil {
+			return "", fmt.Errorf("disk from %s: %w", w.Image, err)
+		}
+		id = d.GetId()
+	}
+	if _, err := c.disks.Ready(ctx, &diskpb.ReadyRequest{Disk: id}); err != nil {
+		return "", fmt.Errorf("waiting for disk %s: %w", id, err)
+	}
+	return id, nil
+}
+
+// pod finds the machine of the pod of that name.
+func (c *Client) pod(ctx context.Context, name string) (string, error) {
+	found, err := c.list(ctx, &machine.Matching{Name: &name, Labels: map[string]string{PodOwner: c.cluster}})
+	if err != nil {
+		return "", err
+	}
+	for _, m := range found {
+		if m.Name == name {
+			return m.id, nil
+		}
+	}
+	return "", ErrNotFound
+}
+
+// States gives every pod machine of the cluster.
+func (c *Client) States(ctx context.Context) ([]State, error) {
+	answer, err := c.machines.List(ctx, &cmachine.ListRequest{Matching: &machine.Matching{Labels: map[string]string{PodOwner: c.cluster}}})
+	if err != nil {
+		return nil, fmt.Errorf("listing machines: %w", err)
+	}
+	var out []State
+	for _, p := range answer.GetMachines() {
+		s := State{Name: p.GetName(), Labels: p.GetLabels(), Waiting: p.GetWaiting(), Running: p.GetPhase() == machine.Phase_PHASE_RUNNING}
+		if !s.Running {
+			switch e := p.GetEnded().(type) {
+			case *cluster.Placed_Code:
+				s.Ended, s.ExitCode = true, e.Code
+			case *cluster.Placed_Signal:
+				s.Ended, s.Signal = true, e.Signal
+			}
+		}
+		for _, d := range p.GetShape().GetDevices() {
+			if a := d.GetNet().GetAddress(); a != "" {
+				s.Address, _, _ = strings.Cut(a, "/")
+			}
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+// Delete removes a pod's machine and disk. ErrNotFound once nothing is left.
+func (c *Client) Delete(ctx context.Context, name string) error {
+	return c.remove(ctx, PodOwner, name)
+}
+
+// Logs reads what the machine's program has written.
+func (c *Client) Logs(ctx context.Context, name string, follow bool, tail int) (io.ReadCloser, error) {
+	id, err := c.pod(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	request := &insidepb.LogsRequest{Machine: id}
+	if follow {
+		request.Follow = &follow
+	}
+	if tail > 0 {
+		n := uint32(tail)
+		request.Tail = &n
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	lines, err := c.inside.Logs(ctx, request)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	r, w := io.Pipe()
+	go func() {
+		defer cancel()
+		for {
+			line, err := lines.Recv()
+			if err != nil {
+				w.CloseWithError(err) // io.EOF ends the reader cleanly
+				return
+			}
+			if _, err := io.WriteString(w, line.GetLine()+"\n"); err != nil {
+				return
+			}
+		}
+	}()
+	return r, nil
+}

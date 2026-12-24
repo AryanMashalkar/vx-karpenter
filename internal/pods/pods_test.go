@@ -1,0 +1,127 @@
+package pods
+
+import (
+	"context"
+	"io"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
+)
+
+type fake struct {
+	ran     []virtax.Workload
+	states  []virtax.State
+	deleted []string
+}
+
+func (f *fake) Run(_ context.Context, w virtax.Workload) error { f.ran = append(f.ran, w); return nil }
+func (f *fake) States(context.Context) ([]virtax.State, error) { return f.states, nil }
+func (f *fake) Delete(_ context.Context, n string) error {
+	f.deleted = append(f.deleted, n)
+	return nil
+}
+func (f *fake) Logs(context.Context, string, bool, int) (io.ReadCloser, error) {
+	return nil, virtax.ErrNotFound
+}
+
+func pod() *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web", UID: "0b1c2d3e-aaaa"},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{
+				Name: "c", Image: "nginx:1.29", Command: []string{"nginx"}, Args: []string{"-g", "x"},
+				Env: []corev1.EnvVar{{Name: "A", Value: "1"}},
+				Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+					corev1.ResourceCPU: resource.MustParse("1500m"), corev1.ResourceMemory: resource.MustParse("512Mi")}},
+			}},
+		},
+	}
+}
+
+func setup(t *testing.T) (*Provider, *fake, func() *corev1.Pod) {
+	f := &fake{}
+	p := New(f, "net1")
+	var last *corev1.Pod
+	p.NotifyPods(context.Background(), func(q *corev1.Pod) { last = q })
+	return p, f, func() *corev1.Pod { q := last; last = nil; return q }
+}
+
+func TestCreatePodRunsItsContainerAsAMachine(t *testing.T) {
+	p, f, _ := setup(t)
+	if err := p.CreatePod(context.Background(), pod()); err != nil {
+		t.Fatal(err)
+	}
+	w := f.ran[0]
+	if w.Name != "default-web-0b1c2d3e" || w.Image != "nginx:1.29" || w.Command[0] != "nginx" || w.Args[1] != "x" ||
+		w.Env["A"] != "1" || w.CPUs != 2 || w.Memory != 512<<20 || w.Restart != virtax.Never || w.Network != "net1" ||
+		w.Labels["namespace"] != "default" || w.Labels["pod"] != "web" {
+		t.Fatalf("%+v", w)
+	}
+}
+
+func TestStatusFollowsTheMachine(t *testing.T) {
+	p, f, told := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	name := "default-web-0b1c2d3e"
+
+	f.states = []virtax.State{{Name: name, Running: true, Address: "10.1.0.5"}}
+	p.Sync(ctx)
+	got := told()
+	if got == nil || got.Status.Phase != corev1.PodRunning || got.Status.PodIP != "10.1.0.5" || !got.Status.ContainerStatuses[0].Ready {
+		t.Fatalf("running: %+v", got)
+	}
+	p.Sync(ctx)
+	if told() != nil {
+		t.Fatal("told again with nothing changed")
+	}
+	f.states = []virtax.State{{Name: name, Ended: true, ExitCode: 3}}
+	p.Sync(ctx)
+	got = told()
+	if got == nil || got.Status.Phase != corev1.PodFailed || got.Status.ContainerStatuses[0].State.Terminated.ExitCode != 3 {
+		t.Fatalf("ended: %+v", got)
+	}
+}
+
+func TestPodWithTwoContainersFailsWithTheReason(t *testing.T) {
+	p, f, told := setup(t)
+	two := pod()
+	two.Spec.Containers = append(two.Spec.Containers, corev1.Container{Name: "d", Image: "x"})
+	if err := p.CreatePod(context.Background(), two); err != nil {
+		t.Fatal(err)
+	}
+	got := told()
+	if len(f.ran) != 0 || got == nil || got.Status.Phase != corev1.PodFailed || got.Status.Reason != "Unsupported" {
+		t.Fatalf("ran %d, told %+v", len(f.ran), got)
+	}
+}
+
+func TestDeletePodRemovesTheMachine(t *testing.T) {
+	p, f, told := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	if err := p.DeletePod(ctx, pod()); err != nil {
+		t.Fatal(err)
+	}
+	got := told()
+	if f.deleted[0] != "default-web-0b1c2d3e" || got == nil || got.Status.ContainerStatuses[0].State.Terminated == nil {
+		t.Fatalf("deleted %v, told %+v", f.deleted, got)
+	}
+	if all, _ := p.GetPods(ctx); len(all) != 0 {
+		t.Fatalf("still has %d", len(all))
+	}
+}
+
+func TestMachinesLeftByAnEarlierRunAreListed(t *testing.T) {
+	p, f, _ := setup(t)
+	f.states = []virtax.State{{Name: "default-old-1", Running: true, Labels: map[string]string{"namespace": "default", "pod": "old", "uid": "1"}}}
+	all, err := p.GetPods(context.Background())
+	if err != nil || len(all) != 1 || all[0].Name != "old" || all[0].Namespace != "default" || all[0].UID != "1" {
+		t.Fatalf("%v %v", all, err)
+	}
+}

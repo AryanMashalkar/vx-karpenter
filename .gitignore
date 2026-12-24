@@ -4,3 +4,5 @@ e2e/*.log
 e2e/results.txt
 killtest/results.txt
 /vx-karpenter
+e2e/vx-kubelet
+e2e/pods-results.txt

@@ -18,6 +18,7 @@ import (
 
 	diskpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/disk"
 	fspb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/fs"
+	insidepb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/inside"
 	cmachine "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/machine"
 	pointpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/point"
 	machine "github.com/AryanMashalkar/vx-karpenter/internal/pb/machine"
@@ -53,6 +54,7 @@ type Client struct {
 	disks    diskpb.DiskClient
 	points   pointpb.PointClient
 	files    fspb.FsClient
+	inside   insidepb.InsideClient
 	cluster  string
 	poll     time.Duration
 }
@@ -83,6 +85,7 @@ func New(conn grpc.ClientConnInterface, cluster string) *Client {
 		disks:    diskpb.NewDiskClient(conn),
 		points:   pointpb.NewPointClient(conn),
 		files:    fspb.NewFsClient(conn),
+		inside:   insidepb.NewInsideClient(conn),
 		cluster:  cluster,
 		poll:     100 * time.Millisecond,
 	}
@@ -114,15 +117,20 @@ func (c *Client) Launch(ctx context.Context, name, point, network string, labels
 	placed, err := c.machines.Create(ctx, &cmachine.CreateRequest{
 		Start:     &machine.Start{From: &machine.Start_Point{Point: &machine.FromPoint{Point: point, Disk: boot}}},
 		Described: &machine.Described{Name: &name, Labels: &machine.Labels{Labels: all}},
-		Devices: []*machine.Device{{Kind: &machine.Device_Net{Net: &machine.NetDevice{
-			Name: "eth0", Network: network,
-			Egress: &machine.Egress{Egress: &machine.Egress_Everything{Everything: true}},
-		}}}},
+		Devices:   []*machine.Device{netDevice(network)},
 	})
 	if err != nil {
 		return Machine{}, fmt.Errorf("creating machine %s: %w", name, err)
 	}
 	return Machine{Name: placed.GetName(), Labels: placed.GetLabels(), Made: placed.GetMade().AsTime()}, nil
+}
+
+// netDevice is eth0 on the network, with everything outward allowed.
+func netDevice(network string) *machine.Device {
+	return &machine.Device{Kind: &machine.Device_Net{Net: &machine.NetDevice{
+		Name: "eth0", Network: network,
+		Egress: &machine.Egress{Egress: &machine.Egress_Everything{Everything: true}},
+	}}}
 }
 
 // bootDisk returns a ready copy of the point's boot disk for the machine.
@@ -207,7 +215,12 @@ func (c *Client) list(ctx context.Context, matching *machine.Matching) ([]listed
 
 // Terminate stops and removes the machine of that name, and its disks. ErrNotFound once nothing is left.
 func (c *Client) Terminate(ctx context.Context, name string) error {
-	found, err := c.list(ctx, &machine.Matching{Name: &name, Labels: map[string]string{Owner: c.cluster}})
+	return c.remove(ctx, Owner, name)
+}
+
+// remove takes away the machine of that name and its boot disk, if they carry this program's label.
+func (c *Client) remove(ctx context.Context, owner, name string) error {
+	found, err := c.list(ctx, &machine.Matching{Name: &name, Labels: map[string]string{owner: c.cluster}})
 	if err != nil {
 		return err
 	}
@@ -239,7 +252,7 @@ func (c *Client) Terminate(ctx context.Context, name string) error {
 	}
 	// The disks stay when a machine is removed, also after a removal that was interrupted.
 	diskName := name + "-boot"
-	list, err := c.disks.List(ctx, &diskpb.ListRequest{Matching: &machine.Matching{Name: &diskName, Labels: map[string]string{Owner: c.cluster}}})
+	list, err := c.disks.List(ctx, &diskpb.ListRequest{Matching: &machine.Matching{Name: &diskName, Labels: map[string]string{owner: c.cluster}}})
 	if err != nil {
 		return fmt.Errorf("listing disks: %w", err)
 	}

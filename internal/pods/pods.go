@@ -1,0 +1,333 @@
+// Package pods is a virtual kubelet: every pod given to its node runs as a virtax machine of its own.
+package pods
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+
+	dto "github.com/prometheus/client_model/go"
+	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
+	"github.com/virtual-kubelet/virtual-kubelet/node/api"
+	"github.com/virtual-kubelet/virtual-kubelet/node/nodeutil"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	statsv1alpha1 "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
+
+	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
+)
+
+// Machines is what the provider needs of virtax.
+type Machines interface {
+	Run(context.Context, virtax.Workload) error
+	States(context.Context) ([]virtax.State, error)
+	Delete(ctx context.Context, name string) error
+	Logs(ctx context.Context, name string, follow bool, tail int) (io.ReadCloser, error)
+}
+
+// Labels on a pod's machine, from which the pod is known again after a restart.
+const (
+	namespaceLabel = "namespace"
+	podLabel       = "pod"
+	uidLabel       = "uid"
+)
+
+const defaultMemory, leastMemory = 256 << 20, 128 << 20
+
+// Provider runs the pods of one virtual node.
+type Provider struct {
+	machines Machines
+	network  string
+
+	mu     sync.Mutex
+	pods   map[string]*corev1.Pod // by namespace/name
+	notify func(*corev1.Pod)
+}
+
+// New gives a provider whose pod machines join the network.
+func New(machines Machines, network string) *Provider {
+	return &Provider{machines: machines, network: network, pods: map[string]*corev1.Pod{}, notify: func(*corev1.Pod) {}}
+}
+
+// MachineName is what the machine of a pod is called.
+func MachineName(pod *corev1.Pod) string {
+	name := pod.Namespace + "-" + pod.Name
+	if len(name) > 40 {
+		name = strings.TrimRight(name[:40], "-.")
+	}
+	uid := string(pod.UID)
+	return name + "-" + uid[:min(8, len(uid))]
+}
+
+func key(namespace, name string) string { return namespace + "/" + name }
+
+// unsupported says why a pod cannot be a machine, or nothing.
+func unsupported(pod *corev1.Pod) string {
+	if len(pod.Spec.Containers) != 1 || len(pod.Spec.InitContainers) != 0 {
+		return "a pod here is one machine: it has one container and no init containers"
+	}
+	for _, v := range pod.Spec.Volumes {
+		// The service account token every pod is given is left out.
+		if v.Projected == nil {
+			return "volume " + v.Name + ": volumes are not supported"
+		}
+	}
+	return ""
+}
+
+func workload(pod *corev1.Pod, network string) virtax.Workload {
+	c := pod.Spec.Containers[0]
+	amount := func(name corev1.ResourceName) resource.Quantity {
+		if q, ok := c.Resources.Limits[name]; ok {
+			return q
+		}
+		return c.Resources.Requests[name]
+	}
+	cpu, memory := amount(corev1.ResourceCPU), amount(corev1.ResourceMemory)
+	bytes := uint64(defaultMemory)
+	if !memory.IsZero() {
+		bytes = max(uint64(memory.Value()), leastMemory)
+	}
+	env := map[string]string{}
+	for _, e := range c.Env {
+		env[e.Name] = e.Value
+	}
+	restart := virtax.Always
+	switch pod.Spec.RestartPolicy {
+	case corev1.RestartPolicyNever:
+		restart = virtax.Never
+	case corev1.RestartPolicyOnFailure:
+		restart = virtax.OnFailure
+	}
+	return virtax.Workload{
+		Name: MachineName(pod), Image: c.Image, Command: c.Command, Args: c.Args, Workdir: c.WorkingDir, Env: env,
+		CPUs: uint32(max(1, (cpu.MilliValue()+999)/1000)), Memory: bytes, Restart: restart, Network: network,
+		Labels: map[string]string{namespaceLabel: pod.Namespace, podLabel: pod.Name, uidLabel: string(pod.UID)},
+	}
+}
+
+// CreatePod runs the pod's container as a machine.
+func (p *Provider) CreatePod(ctx context.Context, pod *corev1.Pod) error {
+	pod = pod.DeepCopy()
+	if why := unsupported(pod); why != "" {
+		pod.Status = corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Unsupported", Message: why}
+		p.tell(pod)
+		return nil
+	}
+	if err := p.machines.Run(ctx, workload(pod, p.network)); err != nil {
+		return err
+	}
+	pod.Status = status(pod, virtax.State{})
+	p.mu.Lock()
+	p.pods[key(pod.Namespace, pod.Name)] = pod
+	p.mu.Unlock()
+	p.tell(pod)
+	return nil
+}
+
+// UpdatePod does nothing: a pod's machine is not changed once it is made.
+func (p *Provider) UpdatePod(context.Context, *corev1.Pod) error { return nil }
+
+// DeletePod removes the pod's machine.
+func (p *Provider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
+	if err := p.machines.Delete(ctx, MachineName(pod)); err != nil && !errors.Is(err, virtax.ErrNotFound) {
+		return err
+	}
+	p.mu.Lock()
+	k := key(pod.Namespace, pod.Name)
+	if known, ok := p.pods[k]; ok {
+		pod = known
+	}
+	delete(p.pods, k)
+	p.mu.Unlock()
+	pod = pod.DeepCopy()
+	if pod.Status.Phase != corev1.PodSucceeded {
+		pod.Status.Phase = corev1.PodFailed
+	}
+	pod.Status.ContainerStatuses = nil
+	for _, c := range pod.Spec.Containers {
+		pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{Name: c.Name, Image: c.Image,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Deleted"}}})
+	}
+	p.tell(pod)
+	return nil
+}
+
+func (p *Provider) tell(pod *corev1.Pod) {
+	p.mu.Lock()
+	notify := p.notify
+	p.mu.Unlock()
+	notify(pod.DeepCopy())
+}
+
+// NotifyPods keeps the function that is told of status changes.
+func (p *Provider) NotifyPods(_ context.Context, f func(*corev1.Pod)) {
+	p.mu.Lock()
+	p.notify = f
+	p.mu.Unlock()
+}
+
+// GetPod gives the pod of that name.
+func (p *Provider) GetPod(_ context.Context, namespace, name string) (*corev1.Pod, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pod, ok := p.pods[key(namespace, name)]; ok {
+		return pod.DeepCopy(), nil
+	}
+	return nil, errdefs.NotFoundf("no pod %s/%s", namespace, name)
+}
+
+// GetPodStatus gives the status of the pod of that name.
+func (p *Provider) GetPodStatus(ctx context.Context, namespace, name string) (*corev1.PodStatus, error) {
+	pod, err := p.GetPod(ctx, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	return &pod.Status, nil
+}
+
+// GetPods gives the known pods, and those of machines that an earlier run made.
+func (p *Provider) GetPods(ctx context.Context) ([]*corev1.Pod, error) {
+	states, err := p.machines.States(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []*corev1.Pod
+	for _, pod := range p.pods {
+		out = append(out, pod.DeepCopy())
+	}
+	for _, s := range states {
+		namespace, name := s.Labels[namespaceLabel], s.Labels[podLabel]
+		if _, known := p.pods[key(namespace, name)]; known || name == "" {
+			continue
+		}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: types.UID(s.Labels[uidLabel])}}
+		pod.Status = status(pod, s)
+		out = append(out, pod)
+	}
+	return out, nil
+}
+
+// Sync reads the machines and tells of every pod whose status changed.
+func (p *Provider) Sync(ctx context.Context) error {
+	states, err := p.machines.States(ctx)
+	if err != nil {
+		return err
+	}
+	by := map[string]virtax.State{}
+	for _, s := range states {
+		by[s.Name] = s
+	}
+	var changed []*corev1.Pod
+	p.mu.Lock()
+	for _, pod := range p.pods {
+		s, ok := by[MachineName(pod)]
+		if !ok {
+			continue
+		}
+		if now := status(pod, s); !equality.Semantic.DeepEqual(now, pod.Status) {
+			pod.Status = now
+			changed = append(changed, pod.DeepCopy())
+		}
+	}
+	p.mu.Unlock()
+	for _, pod := range changed {
+		p.tell(pod)
+	}
+	return nil
+}
+
+// status is the pod's status with its machine as s. Times already set are kept.
+func status(pod *corev1.Pod, s virtax.State) corev1.PodStatus {
+	out := corev1.PodStatus{Phase: corev1.PodPending, PodIP: s.Address, StartTime: pod.Status.StartTime}
+	if out.StartTime == nil {
+		out.StartTime = new(metav1.Now())
+	}
+	if s.Address != "" {
+		out.PodIPs = []corev1.PodIP{{IP: s.Address}}
+	}
+	container := corev1.ContainerStatus{}
+	if len(pod.Spec.Containers) > 0 {
+		container.Name, container.Image = pod.Spec.Containers[0].Name, pod.Spec.Containers[0].Image
+	}
+	var before corev1.ContainerState
+	if len(pod.Status.ContainerStatuses) > 0 {
+		before = pod.Status.ContainerStatuses[0].State
+	}
+	switch {
+	case s.Running:
+		out.Phase, container.Ready, container.Started = corev1.PodRunning, true, new(true)
+		if container.State.Running = before.Running; container.State.Running == nil {
+			container.State.Running = &corev1.ContainerStateRunning{StartedAt: metav1.Now()}
+		}
+	case s.Ended:
+		out.Phase = corev1.PodSucceeded
+		reason := "Completed"
+		if s.ExitCode != 0 || s.Signal != "" {
+			out.Phase, reason = corev1.PodFailed, "Error"
+		}
+		if container.State.Terminated = before.Terminated; container.State.Terminated == nil {
+			container.State.Terminated = &corev1.ContainerStateTerminated{ExitCode: s.ExitCode, Reason: reason, Message: s.Signal, FinishedAt: metav1.Now()}
+		}
+	default:
+		container.State.Waiting = &corev1.ContainerStateWaiting{Reason: "ContainerCreating", Message: s.Waiting}
+	}
+	out.ContainerStatuses = []corev1.ContainerStatus{container}
+	ready := corev1.ConditionFalse
+	if container.Ready {
+		ready = corev1.ConditionTrue
+	}
+	for _, t := range []corev1.PodConditionType{corev1.PodScheduled, corev1.PodInitialized, corev1.ContainersReady, corev1.PodReady} {
+		c := corev1.PodCondition{Type: t, Status: ready}
+		if t == corev1.PodScheduled || t == corev1.PodInitialized {
+			c.Status = corev1.ConditionTrue
+		}
+		out.Conditions = append(out.Conditions, c)
+	}
+	return out
+}
+
+// GetContainerLogs reads what the pod's program has written.
+func (p *Provider) GetContainerLogs(ctx context.Context, namespace, name, _ string, opts api.ContainerLogOpts) (io.ReadCloser, error) {
+	pod, err := p.GetPod(ctx, namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	return p.machines.Logs(ctx, MachineName(pod), opts.Follow, opts.Tail)
+}
+
+var errNotBuilt = errdefs.InvalidInput("not supported for pods that are virtax machines yet")
+
+// RunInContainer is not built yet.
+func (p *Provider) RunInContainer(context.Context, string, string, string, []string, api.AttachIO) error {
+	return errNotBuilt
+}
+
+// AttachToContainer is not built yet.
+func (p *Provider) AttachToContainer(context.Context, string, string, string, api.AttachIO) error {
+	return errNotBuilt
+}
+
+// GetStatsSummary is not built yet.
+func (p *Provider) GetStatsSummary(context.Context) (*statsv1alpha1.Summary, error) {
+	return nil, errNotBuilt
+}
+
+// GetMetricsResource is not built yet.
+func (p *Provider) GetMetricsResource(context.Context) ([]*dto.MetricFamily, error) {
+	return nil, errNotBuilt
+}
+
+// PortForward is not built yet.
+func (p *Provider) PortForward(context.Context, string, string, int32, io.ReadWriteCloser) error {
+	return errNotBuilt
+}
+
+var _ nodeutil.Provider = (*Provider)(nil)

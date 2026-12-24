@@ -1,0 +1,128 @@
+package virtax
+
+import (
+	"context"
+	"io"
+	"net"
+	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
+
+	cluster "github.com/AryanMashalkar/vx-karpenter/internal/pb/cluster"
+	diskpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/disk"
+	insidepb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/inside"
+	cmachine "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/machine"
+	machine "github.com/AryanMashalkar/vx-karpenter/internal/pb/machine"
+)
+
+type podDisks struct {
+	diskpb.UnimplementedDiskServer
+	image string
+	owner string
+}
+
+func (d *podDisks) List(context.Context, *diskpb.ListRequest) (*diskpb.ListAnswer, error) {
+	return &diskpb.ListAnswer{}, nil
+}
+func (d *podDisks) FromImage(_ context.Context, r *diskpb.FromImageRequest) (*machine.Disk, error) {
+	d.image, d.owner = r.GetImage(), r.GetDescribed().GetLabels().GetLabels()[PodOwner]
+	return &machine.Disk{Id: "dsk_1"}, nil
+}
+func (d *podDisks) Ready(context.Context, *diskpb.ReadyRequest) (*machine.Disk, error) {
+	return &machine.Disk{Id: "dsk_1"}, nil
+}
+
+type podMachines struct {
+	cmachine.UnimplementedMachineServer
+	created *cmachine.CreateRequest
+	listed  []*cluster.Placed
+}
+
+func (m *podMachines) Create(_ context.Context, r *cmachine.CreateRequest) (*cluster.Placed, error) {
+	m.created = r
+	return &cluster.Placed{Id: "mch_1", Name: r.GetDescribed().GetName()}, nil
+}
+func (m *podMachines) List(context.Context, *cmachine.ListRequest) (*cmachine.ListAnswer, error) {
+	return &cmachine.ListAnswer{Machines: m.listed}, nil
+}
+
+type podInside struct {
+	insidepb.UnimplementedInsideServer
+}
+
+func (podInside) Logs(_ *insidepb.LogsRequest, s grpc.ServerStreamingServer[insidepb.Line]) error {
+	s.Send(&insidepb.Line{Line: "one"})
+	return s.Send(&insidepb.Line{Line: "two"})
+}
+
+func dialPods(t *testing.T, d *podDisks, m *podMachines) *Client {
+	lis := bufconn.Listen(1 << 20)
+	s := grpc.NewServer()
+	diskpb.RegisterDiskServer(s, d)
+	cmachine.RegisterMachineServer(s, m)
+	insidepb.RegisterInsideServer(s, podInside{})
+	go s.Serve(lis)
+	t.Cleanup(s.Stop)
+	conn, err := grpc.NewClient("passthrough:///x", grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(conn, "test")
+}
+
+func TestRunMakesAMachineFromTheImage(t *testing.T) {
+	d, m := &podDisks{}, &podMachines{}
+	c := dialPods(t, d, m)
+	err := c.Run(context.Background(), Workload{Name: "p1", Image: "docker.io/library/nginx:1.29", Args: []string{"-v"},
+		Env: map[string]string{"A": "1"}, CPUs: 2, Memory: 512 << 20, Restart: OnFailure, Network: "net1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oci := m.created.GetStart().GetOci()
+	if d.image != "docker.io/library/nginx:1.29" || d.owner != "test" || oci.GetDisk() != "dsk_1" {
+		t.Fatalf("disk: image %q owner %q, machine from %q", d.image, d.owner, oci.GetDisk())
+	}
+	run := oci.GetInside().GetRun()
+	if oci.GetSize().GetCpus() != 2 || oci.GetSize().GetMemory() != 512<<20 || run.GetArgs()[0] != "-v" ||
+		run.GetWhenItEnds() != machine.WhenItEnds_WHEN_IT_ENDS_RESTART_ON_FAILURE ||
+		oci.GetInside().GetEnvironment().GetEnv()["A"].GetValue() != "1" {
+		t.Fatalf("machine: %v", oci)
+	}
+	if n := m.created.GetDevices()[0].GetNet(); n.GetNetwork() != "net1" {
+		t.Fatalf("net: %v", n)
+	}
+	if l := m.created.GetDescribed().GetLabels().GetLabels(); l[PodOwner] != "test" || l[Owner] != "" {
+		t.Fatalf("labels: %v", l)
+	}
+}
+
+func TestStatesTellRunningFromEnded(t *testing.T) {
+	net := &machine.Shape{Devices: []*machine.Device{{Kind: &machine.Device_Net{Net: &machine.NetDevice{Name: "eth0", Address: new("10.1.0.5")}}}}}
+	m := &podMachines{listed: []*cluster.Placed{
+		{Name: "up", Phase: machine.Phase_PHASE_RUNNING, Wanted: machine.Phase_PHASE_RUNNING, Shape: net},
+		{Name: "new", Phase: machine.Phase_PHASE_STOPPED, Wanted: machine.Phase_PHASE_RUNNING},
+		{Name: "done", Phase: machine.Phase_PHASE_STOPPED, Wanted: machine.Phase_PHASE_RUNNING, Ended: &cluster.Placed_Code{Code: 3}},
+	}}
+	got, err := dialPods(t, &podDisks{}, m).States(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got[0].Running || got[0].Address != "10.1.0.5" || got[0].Ended || got[1].Running || got[1].Ended || !got[2].Ended || got[2].ExitCode != 3 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestLogsJoinsTheLines(t *testing.T) {
+	m := &podMachines{listed: []*cluster.Placed{{Id: "mch_1", Name: "p1"}}}
+	r, err := dialPods(t, &podDisks{}, m).Logs(context.Background(), "p1", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, _ := io.ReadAll(r)
+	if string(all) != "one\ntwo\n" {
+		t.Fatalf("%q", all)
+	}
+}
