@@ -24,6 +24,16 @@ import (
 // never takes a pod's machine for a node.
 const PodOwner = "vx-kubelet"
 
+// ClusterUID is the label on pod machines and boot disks that holds the UID of the cluster's kube-system namespace.
+// PodOwner holds the cluster's name, which two clusters may both have been given.
+const ClusterUID = "cluster-uid"
+
+// foreign says that what carries the labels was made by another cluster.
+func (c *Client) foreign(labels map[string]string) bool {
+	uid := labels[ClusterUID]
+	return uid != "" && c.ClusterUID != "" && uid != c.ClusterUID
+}
+
 // Restart says what virtax does when a pod's program ends.
 type Restart int
 
@@ -77,8 +87,10 @@ run() { "$@" & p=$!; [ -n "$stop" ] && kill -TERM $p; while :; do wait $p; c=$?;
 
 // State is what virtax says of a pod's machine.
 type State struct {
-	Name    string
-	Labels  map[string]string
+	Name   string
+	Labels map[string]string
+	// Ours is set for a machine labelled with this cluster's UID.
+	Ours    bool
 	Running bool
 	// Ended is set once the program in the machine has ended and the machine has stopped.
 	Ended    bool
@@ -98,6 +110,9 @@ func (c *Client) Run(ctx context.Context, w Workload) error {
 	labels := map[string]string{PodOwner: c.cluster}
 	for k, v := range w.Labels {
 		labels[k] = v
+	}
+	if c.ClusterUID != "" {
+		labels[ClusterUID] = c.ClusterUID
 	}
 	disk, err := c.imageDisk(ctx, w, labels)
 	if err != nil {
@@ -149,9 +164,13 @@ func (c *Client) imageDisk(ctx context.Context, w Workload, labels map[string]st
 		return "", fmt.Errorf("listing disks: %w", err)
 	}
 	var id string
-	if len(list.GetDisks()) > 0 {
-		id = list.GetDisks()[0].GetId()
-	} else {
+	for _, d := range list.GetDisks() {
+		if !c.foreign(d.GetLabels()) {
+			id = d.GetId()
+			break
+		}
+	}
+	if id == "" {
 		d, err := c.disks.FromImage(ctx, &diskpb.FromImageRequest{Image: w.Image, Described: &machine.Described{Name: &name, Labels: &machine.Labels{Labels: labels}}})
 		if err != nil {
 			return "", fmt.Errorf("disk from %s: %w", w.Image, err)
@@ -187,7 +206,7 @@ func (c *Client) pod(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	for _, m := range found {
-		if m.Name == name {
+		if m.Name == name && !c.foreign(m.Labels) {
 			return m.id, nil
 		}
 	}
@@ -202,7 +221,10 @@ func (c *Client) States(ctx context.Context) ([]State, error) {
 	}
 	var out []State
 	for _, p := range answer.GetMachines() {
-		s := State{Name: p.GetName(), Labels: p.GetLabels(), Waiting: p.GetWaiting(), Running: p.GetPhase() == machine.Phase_PHASE_RUNNING}
+		if c.foreign(p.GetLabels()) {
+			continue
+		}
+		s := State{Name: p.GetName(), Labels: p.GetLabels(), Ours: p.GetLabels()[ClusterUID] == c.ClusterUID, Waiting: p.GetWaiting(), Running: p.GetPhase() == machine.Phase_PHASE_RUNNING}
 		if !s.Running {
 			switch e := p.GetEnded().(type) {
 			case *cluster.Placed_Code:
@@ -225,7 +247,8 @@ func (c *Client) States(ctx context.Context) ([]State, error) {
 	return out, nil
 }
 
-// Owned gives every pod machine and boot disk of the cluster by the machine's name, with the uid of its pod.
+// Owned gives every pod machine and boot disk of the cluster by the machine's name, with the uid of its pod. Only
+// what is labelled with this cluster's UID: what is not, another cluster of the same name may have made.
 func (c *Client) Owned(ctx context.Context) (map[string]string, error) {
 	labels := map[string]string{PodOwner: c.cluster}
 	machines, err := c.list(ctx, &machine.Matching{Labels: labels})
@@ -238,12 +261,14 @@ func (c *Client) Owned(ctx context.Context) (map[string]string, error) {
 	}
 	out := map[string]string{}
 	for _, d := range disks.GetDisks() {
-		if name, boot := strings.CutSuffix(d.GetName(), "-boot"); boot {
+		if name, boot := strings.CutSuffix(d.GetName(), "-boot"); boot && d.GetLabels()[ClusterUID] == c.ClusterUID {
 			out[name] = d.GetLabels()["uid"]
 		}
 	}
 	for _, m := range machines {
-		out[m.Name] = m.Labels["uid"]
+		if m.Labels[ClusterUID] == c.ClusterUID {
+			out[m.Name] = m.Labels["uid"]
+		}
 	}
 	return out, nil
 }

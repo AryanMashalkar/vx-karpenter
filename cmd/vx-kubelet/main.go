@@ -70,6 +70,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Whatever the cluster is named, pod machines say which one made them: nothing else is ever collected.
+	if machines.ClusterUID, err = clustername.UID(ctx, client); err != nil {
+		log.Fatal(err)
+	}
 	provider := pods.New(machines, network, csi.Claims{Client: client})
 	// Pod machines have no kube-proxy: an agent put in each reaches Services through the relay on a real node.
 	if program, err := os.ReadFile(env("MESH_BINARY", "/vx-mesh")); err != nil {

@@ -15,9 +15,18 @@ func Get(ctx context.Context, said string, client kubernetes.Interface) (string,
 	if said != "" {
 		return said, nil
 	}
-	system, err := client.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})
+	uid, err := UID(ctx, client)
 	if err != nil {
 		return "", fmt.Errorf("CLUSTER_NAME is not set, and the cluster could not be told apart: %w", err)
+	}
+	return uid, nil
+}
+
+// UID is the UID of the kube-system namespace.
+func UID(ctx context.Context, client kubernetes.Interface) (string, error) {
+	system, err := client.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("reading the kube-system namespace: %w", err)
 	}
 	return string(system.UID), nil
 }

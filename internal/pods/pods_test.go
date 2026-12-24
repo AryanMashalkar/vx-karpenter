@@ -161,7 +161,7 @@ func TestDeletePodRemovesTheMachine(t *testing.T) {
 
 func TestMachinesLeftByAnEarlierRunAreListed(t *testing.T) {
 	p, f, _ := setup(t)
-	f.states = []virtax.State{{Name: "default-old-1", Running: true, Labels: map[string]string{"namespace": "default", "pod": "old", "uid": "1"}}}
+	f.states = []virtax.State{{Name: "default-old-1", Running: true, Ours: true, Labels: map[string]string{"namespace": "default", "pod": "old", "uid": "1"}}}
 	all, err := p.GetPods(context.Background())
 	if err != nil || len(all) != 1 || all[0].Name != "old" || all[0].Namespace != "default" || all[0].UID != "1" {
 		t.Fatalf("%v %v", all, err)

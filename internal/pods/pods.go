@@ -465,7 +465,7 @@ func (p *Provider) GetPods(ctx context.Context) ([]*corev1.Pod, error) {
 	}
 	for _, s := range states {
 		namespace, name := s.Labels[namespaceLabel], s.Labels[podLabel]
-		if _, known := p.pods[key(namespace, name)]; known || name == "" {
+		if _, known := p.pods[key(namespace, name)]; known || name == "" || !s.Ours {
 			continue
 		}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: types.UID(s.Labels[uidLabel])}}

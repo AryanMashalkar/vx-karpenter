@@ -25,6 +25,7 @@ type podDisks struct {
 	diskpb.UnimplementedDiskServer
 	image    string
 	owner    string
+	uid      string
 	created  []*diskpb.CreateRequest
 	existing []*machine.Disk
 	failed   string // why the disk could not be made, if it could not
@@ -36,6 +37,7 @@ func (d *podDisks) List(context.Context, *diskpb.ListRequest) (*diskpb.ListAnswe
 }
 func (d *podDisks) FromImage(_ context.Context, r *diskpb.FromImageRequest) (*machine.Disk, error) {
 	d.image, d.owner = r.GetImage(), r.GetDescribed().GetLabels().GetLabels()[PodOwner]
+	d.uid = r.GetDescribed().GetLabels().GetLabels()[ClusterUID]
 	return &machine.Disk{Id: "dsk_1"}, nil
 }
 func (d *podDisks) Ready(_ context.Context, r *diskpb.ReadyRequest) (*machine.Disk, error) {

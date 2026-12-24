@@ -62,6 +62,9 @@ type Client struct {
 	networks networkpb.NetworkClient
 	cluster  string
 	poll     time.Duration
+
+	// ClusterUID, if set, is the UID of the cluster's kube-system namespace. See the label of that name.
+	ClusterUID string
 }
 
 // Dial connects to api: host:port of a control node (plaintext, as virtax serves it inside), or https://name.
@@ -238,7 +241,7 @@ func (c *Client) remove(ctx context.Context, owner, name string, force bool) err
 	}
 	removed := false
 	for _, m := range found {
-		if m.Name != name {
+		if m.Name != name || c.foreign(m.Labels) {
 			continue
 		}
 		// Forced, the machine loses what it has not yet written; otherwise it is asked to stop first.
@@ -269,6 +272,9 @@ func (c *Client) remove(ctx context.Context, owner, name string, force bool) err
 		return fmt.Errorf("listing disks: %w", err)
 	}
 	for _, d := range list.GetDisks() {
+		if c.foreign(d.GetLabels()) {
+			continue
+		}
 		if _, err := c.disks.Remove(ctx, &diskpb.RemoveRequest{Disk: d.GetId()}); err != nil && status.Code(err) != codes.NotFound {
 			return fmt.Errorf("removing disk %s: %w", d.GetId(), err)
 		}
