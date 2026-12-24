@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,7 +22,8 @@ import (
 const life = 10 * time.Minute
 
 type Minter struct {
-	kube client.Client
+	kube   client.Client
+	config *rest.Config
 	// authority reads the cluster's CA, which the token carries so that the node can tell the server is the right one.
 	authority func(context.Context) ([]byte, error)
 }
@@ -33,7 +35,7 @@ func New(kube client.Client, config *rest.Config) (*Minter, error) {
 		return nil, err
 	}
 	url := strings.TrimSuffix(config.Host, "/") + "/cacerts"
-	return &Minter{kube: kube, authority: func(ctx context.Context) ([]byte, error) {
+	return &Minter{kube: kube, config: config, authority: func(ctx context.Context) ([]byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return nil, err
@@ -78,4 +80,49 @@ func (m *Minter) Mint(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("storing the bootstrap token: %w", err)
 	}
 	return fmt.Sprintf("K10%x::%s.%s", sha256.Sum256(ca), id, secret), nil
+}
+
+// short is the part of a token in k3s's full form that the API server knows it by.
+func short(token string) (string, error) {
+	_, both, ok := strings.Cut(token, "::")
+	if id, secret, dot := strings.Cut(both, "."); !ok || !dot || id == "" || secret == "" {
+		return "", errors.New("not a join token of k3s's full form")
+	}
+	return both, nil
+}
+
+// Revoke removes a token that Mint made.
+func (m *Minter) Revoke(ctx context.Context, token string) error {
+	both, err := short(token)
+	if err != nil {
+		return err
+	}
+	id, _, _ := strings.Cut(both, ".")
+	err = m.kube.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "bootstrap-token-" + id}})
+	return client.IgnoreNotFound(err)
+}
+
+// Refused asks the API server, with nothing but the token, whether it still lets it in. It goes on to do so for a few
+// seconds after the token is revoked.
+func (m *Minter) Refused(ctx context.Context, token string) (bool, error) {
+	both, err := short(token)
+	if err != nil {
+		return false, err
+	}
+	only := rest.AnonymousClientConfig(m.config)
+	only.BearerToken = both
+	httpClient, err := rest.HTTPClientFor(only)
+	if err != nil {
+		return false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(only.Host, "/")+"/api", nil)
+	if err != nil {
+		return false, err
+	}
+	res, err := httpClient.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer res.Body.Close()
+	return res.StatusCode == http.StatusUnauthorized, nil
 }
