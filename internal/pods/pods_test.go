@@ -17,11 +17,12 @@ import (
 )
 
 type fake struct {
-	ran     []virtax.Workload
-	states  []virtax.State
-	deleted []string
-	exit    *int32
-	logs    string
+	ran       []virtax.Workload
+	states    []virtax.State
+	deleted   []string
+	discarded []string
+	exit      *int32
+	logs      string
 }
 
 func (f *fake) Exit(context.Context, string) (int32, bool, error) {
@@ -151,8 +152,9 @@ func TestAFinishedJobReportsItsCodeKeepsItsLogsAndFreesItsMachine(t *testing.T) 
 	if got == nil || got.Status.Phase != corev1.PodFailed || got.Status.ContainerStatuses[0].State.Terminated.ExitCode != 3 {
 		t.Fatalf("%+v", got)
 	}
-	if len(f.deleted) != 1 {
-		t.Fatalf("machine not freed: %v", f.deleted)
+	// Its program is over and synced: no reason to wait while it is asked to stop.
+	if len(f.discarded) != 1 {
+		t.Fatalf("machine not freed: %v %v", f.discarded, f.deleted)
 	}
 	f.logs = ""
 	r, err := p.GetContainerLogs(ctx, "default", "web", "c", api.ContainerLogOpts{})
@@ -223,4 +225,9 @@ func TestAPartOfAVolumeIsNotSupported(t *testing.T) {
 	if got := told(); len(f.ran) != 0 || got == nil || got.Status.Reason != "Unsupported" {
 		t.Fatalf("%+v", got)
 	}
+}
+
+func (f *fake) Discard(_ context.Context, n string) error {
+	f.discarded = append(f.discarded, n)
+	return nil
 }

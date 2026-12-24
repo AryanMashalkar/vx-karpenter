@@ -307,3 +307,8 @@ func (c *Client) DeleteVolume(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// Discard removes a pod's machine and disk at once, for a program that has ended and synced.
+func (c *Client) Discard(ctx context.Context, name string) error {
+	return c.remove(ctx, PodOwner, name, true)
+}

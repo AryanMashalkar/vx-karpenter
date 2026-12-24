@@ -27,6 +27,8 @@ type Machines interface {
 	Run(context.Context, virtax.Workload) error
 	States(context.Context) ([]virtax.State, error)
 	Delete(ctx context.Context, name string) error
+	// Discard removes the machine without asking it to stop first.
+	Discard(ctx context.Context, name string) error
 	Exit(ctx context.Context, name string) (code int32, done bool, err error)
 	Logs(ctx context.Context, name string, follow bool, tail int) (io.ReadCloser, error)
 }
@@ -311,7 +313,7 @@ func (p *Provider) update(ctx context.Context, pod *corev1.Pod, s virtax.State) 
 			if err != nil {
 				return err
 			}
-			if err := p.machines.Delete(ctx, name); err != nil && !errors.Is(err, virtax.ErrNotFound) {
+			if err := p.machines.Discard(ctx, name); err != nil && !errors.Is(err, virtax.ErrNotFound) {
 				return err
 			}
 			s, done = virtax.State{Ended: true, ExitCode: code, Address: s.Address}, true
