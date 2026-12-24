@@ -20,7 +20,7 @@ if [[ ${1:-} == clean ]]; then clean; exit; fi
 now() { date +%s.%N; }
 since() { awk -v a="$1" -v b="$(now)" 'BEGIN{printf "%.2f", b-a}'; }
 say() { echo "$*" | tee -a "$OUT"; }
-k() { vx machine exec "$SERVER" -- k3s kubectl "$@"; }
+k() { vx machine exec "$SERVER" -- kubectl "$@"; }
 until_ok() { # seconds, command...
   local end=$((SECONDS + $1)); shift
   until "$@" >/dev/null 2>&1; do
