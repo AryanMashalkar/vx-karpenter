@@ -9,7 +9,8 @@ source e2e/lib.sh
 : >"$RESULTS"
 server
 load_image
-trap 'kill $TUNNEL 2>/dev/null || true' EXIT
+WATCH=
+trap 'kill $TUNNEL $WATCH 2>/dev/null || true' EXIT
 
 virtax_secret
 t=$(now)
@@ -84,6 +85,52 @@ say "a pod machine calls a Service by name, $(since "$t") s after it was Running
 calls api.default.svc.cluster.local:8000
 calls web-inside
 say "by full name too, and a Service whose pod is a machine"
+# Probes: not Ready until the page is there, and a new machine when the liveness probe fails.
+is_ready() { [[ $(field "$1" '.status.conditions[?(@.type=="Ready")].status') == "$2" ]]; }
+pod probed Always <<'YAML'
+    - name: web
+      image: docker.io/library/nginx:1.29
+      readinessProbe: {httpGet: {path: /ready, port: 80}, periodSeconds: 2}
+      livenessProbe: {exec: {command: [test, "!", -f, /tmp/sick]}, periodSeconds: 2, failureThreshold: 2}
+YAML
+until_ok 300 phase probed Running
+sleep 6
+is_ready probed False || { say "FAILED: Ready before its readiness probe passed"; exit 1; }
+t=$(now)
+kubectl exec probed -- touch /usr/share/nginx/html/ready
+until_ok 60 is_ready probed True
+say "readiness probe: Ready $(since "$t") s after the page was there, not before"
+restarted() { [[ $(field probed '.status.containerStatuses[0].restartCount') == 1 ]] && kubectl exec probed -- test ! -f /tmp/sick; }
+t=$(now)
+kubectl exec probed -- touch /tmp/sick
+until_ok 120 restarted || { kubectl describe pod probed; kubectl logs -n vx-system deploy/vx-kubelet -c vx-kubelet --tail=30; exit 1; }
+say "liveness probe: machine made anew $(since "$t") s after it was sick"
+# The new machine has a fresh file system, so the page is gone again.
+until_ok 60 is_ready probed False
+kubectl delete pod probed --wait=true --timeout=120s >/dev/null
+
+# A restart of vx-kubelet: a running pod stays Running and Ready, in the machine it had.
+machine_of() { vx machine list --json | jq -r --arg p "$1" '.machines[] | select(.labels.pod == $p) | .id'; }
+before=$(machine_of web)
+until_ok 60 is_ready web True
+kubectl get pod web --watch --no-headers \
+  -o 'custom-columns=READY:.status.conditions[?(@.type=="Ready")].status,PHASE:.status.phase' >e2e/web-watch.txt &
+WATCH=$!
+t=$(now)
+kubectl rollout restart deployment vx-kubelet -n vx-system >/dev/null
+kubectl rollout status deployment vx-kubelet -n vx-system --timeout=180s >/dev/null
+until_ok 60 node_ready virtax
+say "vx-kubelet restarted after $(since "$t") s"
+# Long enough for it to have taken up its pods and looked at them many times.
+sleep 30
+kill $WATCH
+if [[ ! -s e2e/web-watch.txt ]] || grep -Ev '^True +Running' e2e/web-watch.txt; then say "FAILED: web was not Running and Ready throughout the restart"; exit 1; fi
+[[ $(machine_of web) == "$before" ]] || { say "FAILED: web has another machine after the restart"; exit 1; }
+[[ $(field web '.status.containerStatuses[0].restartCount') == 0 ]]
+until_ok 60 logged web 'start worker process'
+until_ok 60 kubectl exec web -- true
+say "a running pod stayed Running and Ready through the restart, in the same machine; logs and exec work"
+
 kubectl delete deployment api >/dev/null
 kubectl delete service api web-inside >/dev/null
 kubectl delete pod client --wait=false >/dev/null
