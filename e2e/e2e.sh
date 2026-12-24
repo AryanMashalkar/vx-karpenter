@@ -75,13 +75,12 @@ CONTROLLER=$!
 trap 'kill $CONTROLLER $TUNNEL 2>/dev/null || true' EXIT
 
 # Two pods that each need most of a node, and may only run on Karpenter's nodes.
-t=$(now)
 kubectl apply -f - >/dev/null <<'YAML'
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: work}
 spec:
-  replicas: 2
+  replicas: 0
   selector: {matchLabels: {app: work}}
   template:
     metadata: {labels: {app: work}}
@@ -94,14 +93,21 @@ spec:
           command: [sleep, "3600"]
           resources: {requests: {cpu: 1200m, memory: 200Mi}}
 YAML
-until_ok 240 running 2
-say "2 pending pods to 2 Running on new nodes: $(since "$t") s"
-kubectl get nodes,nodeclaims -o wide
-[[ $(karpenter_nodes) == 2 && $(machines) == 2 ]] || { say "FAILED: $(karpenter_nodes) nodes, $(machines) machines"; exit 1; }
-
-t=$(now)
-kubectl scale deployment work --replicas=0 >/dev/null
 gone() { [[ $(karpenter_nodes) == 0 && $(machines) == 0 ]]; }
-until_ok 300 gone
-say "empty nodes and their machines removed: $(since "$t") s"
+ups=()
+for round in $(seq 1 "${ROUNDS:-5}"); do
+  t=$(now)
+  kubectl scale deployment work --replicas=2 >/dev/null
+  until_ok 240 running 2
+  up=$(since "$t"); ups+=("$up")
+  say "round $round: 2 pending pods to 2 Running on new nodes: $up s"
+  kubectl get nodes,nodeclaims -o wide
+  [[ $(karpenter_nodes) == 2 && $(machines) == 2 ]] || { say "FAILED: $(karpenter_nodes) nodes, $(machines) machines"; exit 1; }
+  t=$(now)
+  kubectl scale deployment work --replicas=0 >/dev/null
+  until_ok 300 gone
+  say "round $round: empty nodes and their machines removed: $(since "$t") s"
+done
+sorted=($(printf '%s\n' "${ups[@]}" | sort -n))
+say "scale-up over ${#ups[@]} rounds: median ${sorted[${#sorted[@]} / 2]} s, fastest ${sorted[0]} s, slowest ${sorted[-1]} s"
 say "PASSED"
