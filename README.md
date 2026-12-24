@@ -5,10 +5,10 @@ Built during the virtax holiday hackathon (21 December 2026 to 2 January 2027).
 
 ## What has been run
 
-On one GitHub-hosted runner with a one-server virtax cluster, 24 December 2026 (`e2e/e2e.sh`, one run):
+On one GitHub-hosted runner with a one-server virtax cluster, 24 December 2026 (`e2e/e2e.sh`, 5 rounds in one run):
 
-- 2 pending pods to 2 Running on 2 new nodes: **15.2 s**, from creating the Deployment.
-- Scaled to 0: both nodes and their machines removed after 76 s.
+- 2 pending pods to 2 Running on 2 new nodes: median **17.0 s**, fastest 16.1 s, slowest 18.6 s.
+- Scaled to 0: both nodes and their machines removed after 64 to 74 s.
 
 The make-or-break test (`killtest/`) compares one node: Ready 4.9 s restored against 9.4 s cold.
 The restored node already holds the pod's image and the cold one pulls it, so pod start times are not like for like.
