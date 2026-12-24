@@ -29,9 +29,14 @@ cold)
 template | image)
   born=$(hostname)
   # 1. Join once, so images are pulled and on disk.
-  k3s agent --server "https://$server:6443" --token "$token" --node-name "$born" >/var/log/prime.log 2>&1 &
+  # Tainted, so that the cluster's work does not come here and end up in every node.
+  k3s agent --server "https://$server:6443" --token "$token" --node-name "$born" \
+    --node-taint=karpenter.vx-karpenter.dev/template:NoSchedule >/var/log/prime.log 2>&1 &
   agent=$!
   while [ ! -e /run/vxk-stop ]; do sleep 0.2; done
+  # Some pods come all the same, as a DaemonSet's that tolerates every taint. Their containers, and what they wrote,
+  # are removed while containerd still runs.
+  k3s crictl rmp -f -a >/var/log/removed.log 2>&1
   # 2. Stop k3s and every container it started.
   kill "$agent"
   wait "$agent" 2>/dev/null
@@ -45,7 +50,10 @@ template | image)
     while read -r m; do umount -l "$m" 2>/dev/null; done
   ip link del flannel.1 2>/dev/null
   ip link del cni0 2>/dev/null
-  # 3. Forget who this node was.
+  # 3. Forget who this node was, and what any pod left: volumes, logs, local-path volumes.
+  grep -q ' /var/lib/kubelet/' /proc/mounts && exit 1
+  rm -rf /var/lib/kubelet/pods /var/log/pods /var/log/containers /var/lib/rancher/k3s/storage /var/log/prime.log /var/log/removed.log
+  echo 3 >/proc/sys/vm/drop_caches 2>/dev/null
   rm -rf /etc/rancher/node /var/lib/kubelet/pki /var/lib/rancher/k3s/agent/*.crt \
     /var/lib/rancher/k3s/agent/*.key /var/lib/rancher/k3s/agent/*.kubeconfig /etc/machine-id
   sync

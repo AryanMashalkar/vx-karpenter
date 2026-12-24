@@ -76,6 +76,9 @@ for round in $(seq 1 "${ROUNDS:-5}"); do
   up=$(since "$t"); ups+=("$up")
   say "round $round: 2 pending pods to 2 Running on new nodes: $up s"
   kubectl get nodes,nodeclaims -o wide
+  # The template joins tainted; what is restored from its point must not be.
+  [[ $(kubectl get nodes -l karpenter.sh/nodepool=default -o json | jq '[.items[].spec.taints[]? | select(.key == "karpenter.vx-karpenter.dev/template")] | length') == 0 ]] ||
+    { say "FAILED: a restored node has the template's taint"; exit 1; }
   [[ $(karpenter_nodes) == 2 && $(machines) == 2 ]] || { say "FAILED: $(karpenter_nodes) nodes, $(machines) machines"; exit 1; }
   t=$(now)
   kubectl scale deployment work --replicas=0 >/dev/null

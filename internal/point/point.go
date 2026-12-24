@@ -23,6 +23,10 @@ import (
 //go:embed node.sh
 var Script []byte
 
+// TemplateTaint keeps other work off the template node while it is joined. node.sh gives it; restored nodes join
+// without it. The pod that pulls the images tolerates it.
+const TemplateTaint = "karpenter.vx-karpenter.dev/template"
+
 // The machine waits for the script to be written, then runs it.
 const boot = `while [ ! -f /vxk-go ]; do sleep 0.1; done; /bin/sh /vxk-node.sh "$@"; echo "node.sh ended with $?"; sleep 3600`
 

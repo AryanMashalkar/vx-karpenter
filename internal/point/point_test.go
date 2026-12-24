@@ -196,3 +196,32 @@ func TestANodesNameIsNotTakenForATemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The point is every node's memory and disk: nothing that ran on the template by the way may be in it.
+func TestTheTemplateTakesNoWorkAndKeepsNoPodsData(t *testing.T) {
+	script := string(Script)
+	_, template, ok := strings.Cut(script, "\ntemplate | image)\n")
+	if !ok {
+		t.Fatal("no template mode")
+	}
+	priming, after, ok := strings.Cut(template, "# 2.")
+	if !ok || !strings.Contains(priming, "--node-taint="+TemplateTaint+":NoSchedule") {
+		t.Fatalf("the template joins untainted:\n%s", priming)
+	}
+	before, restored, ok := strings.Cut(after, "# 4.")
+	if !ok || strings.Contains(restored, TemplateTaint) {
+		t.Fatal("a restored node keeps the template's taint")
+	}
+	if !strings.Contains(priming, "k3s crictl rmp -f -a") {
+		t.Error("pods' containers, and what they wrote, stay in containerd")
+	}
+	for _, dir := range []string{"/var/lib/kubelet/pods", "/var/log/pods", "/var/log/containers", "/var/lib/rancher/k3s/storage"} {
+		if !strings.Contains(before, dir) {
+			t.Errorf("%s is captured", dir)
+		}
+	}
+	// A volume that could not be unmounted must not be emptied through its mount.
+	if !strings.Contains(before, "grep -q ' /var/lib/kubelet/' /proc/mounts && exit 1") {
+		t.Error("data is removed with volumes still mounted")
+	}
+}
