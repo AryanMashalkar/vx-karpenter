@@ -1,4 +1,5 @@
-// vx-kubelet adds a node to Kubernetes whose pods each run as a virtax machine.
+// vx-kubelet adds a node to Kubernetes whose pods each run as a virtax machine, and gives Services of type
+// LoadBalancer public ports of virtax.
 package main
 
 import (
@@ -16,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/AryanMashalkar/vx-karpenter/internal/lb"
 	"github.com/AryanMashalkar/vx-karpenter/internal/pods"
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
 )
@@ -73,6 +75,15 @@ func main() {
 				log.Print(err)
 			}
 			time.Sleep(500 * time.Millisecond)
+		}
+	}()
+	balancer := &lb.Controller{Cloud: machines, Client: client, Network: network, Range: env("VIRTAX_PORT_RANGE", "ports")}
+	go func() {
+		for ctx.Err() == nil {
+			if err := balancer.Sync(ctx); err != nil {
+				log.Print(err)
+			}
+			time.Sleep(time.Second)
 		}
 	}()
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {

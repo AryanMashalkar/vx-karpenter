@@ -68,6 +68,20 @@ YAML
 until_ok 300 phase works Succeeded
 say "a job that succeeds: Succeeded after $(since "$t") s"
 
+# A LoadBalancer Service gets a public port of virtax, reached from outside the cluster.
+t=$(now)
+kubectl expose pod web --name web-public --port 80 --type LoadBalancer >/dev/null
+public() { [[ -n $(kubectl get service web-public -o 'jsonpath={.status.loadBalancer.ingress[0].ip}') ]]; }
+until_ok 60 public
+OUT=$(kubectl get service web-public -o 'jsonpath={.status.loadBalancer.ingress[0].ip}:{.status.loadBalancer.ingress[0].ports[0].port}')
+outside() { curl -sf -m 3 "http://$OUT" | grep -q 'Welcome to nginx'; }
+until_ok 60 outside
+say "LoadBalancer: http://$OUT answers from outside the cluster after $(since "$t") s"
+kubectl delete service web-public >/dev/null
+released() { [[ $(vx port list --json | jq '.ports | length') == 0 ]]; }
+until_ok 30 released
+say "the Service is deleted, its public port given back"
+
 t=$(now)
 pod web2 Always <<'YAML'
     - name: web

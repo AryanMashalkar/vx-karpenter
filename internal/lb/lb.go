@@ -1,0 +1,142 @@
+// Package lb gives Services of type LoadBalancer a public port of virtax, which sends to the Service's NodePort on a
+// node that is a machine; Kubernetes spreads from there over the pods.
+package lb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
+)
+
+// Cloud is what the controller needs of virtax.
+type Cloud interface {
+	MachinesByAddress(ctx context.Context, network string) (map[string]string, error)
+	Ports(context.Context) ([]virtax.PublicPort, error)
+	Allocate(ctx context.Context, rangeName, service string, port uint32, to virtax.Target) (virtax.PublicPort, error)
+	Point(ctx context.Context, id string, to virtax.Target) error
+	Release(ctx context.Context, id string) error
+}
+
+// Controller keeps public ports in step with Services.
+type Controller struct {
+	Cloud   Cloud
+	Client  kubernetes.Interface
+	Network string // the virtax network the nodes are on
+	Range   string // the virtax range public ports are taken from
+}
+
+// The span virtax's single-node cluster gives public ports from, which is also Kubernetes' NodePort span.
+const first, last = 30000, 32767
+
+// Sync brings the public ports and the Services' addresses up to date.
+func (c *Controller) Sync(ctx context.Context) error {
+	machines, err := c.nodeMachines(ctx)
+	if err != nil {
+		return err
+	}
+	held, err := c.Cloud.Ports(ctx)
+	if err != nil {
+		return err
+	}
+	byService := map[string]virtax.PublicPort{}
+	for _, p := range held {
+		byService[p.Service] = p
+	}
+	services, err := c.Client.CoreV1().Services("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return err
+	}
+	var failures []error
+	wanted := map[string]bool{}
+	for _, s := range services.Items {
+		if s.Spec.Type != corev1.ServiceTypeLoadBalancer {
+			continue
+		}
+		var ingress []corev1.LoadBalancerIngress
+		for _, port := range s.Spec.Ports {
+			if port.Protocol != corev1.ProtocolTCP || port.NodePort == 0 {
+				continue
+			}
+			name := fmt.Sprintf("%s-%d", s.UID, port.Port)
+			wanted[name] = true
+			p, err := c.port(ctx, byService, name, port, machines)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("service %s/%s: %w", s.Namespace, s.Name, err))
+				continue
+			}
+			if p.ID != "" {
+				ingress = append(ingress, corev1.LoadBalancerIngress{IP: p.Address,
+					Ports: []corev1.PortStatus{{Port: int32(p.Port), Protocol: corev1.ProtocolTCP}}})
+			}
+		}
+		if len(ingress) == 0 || equality.Semantic.DeepEqual(ingress, s.Status.LoadBalancer.Ingress) {
+			continue
+		}
+		s.Status.LoadBalancer.Ingress = ingress
+		if _, err := c.Client.CoreV1().Services(s.Namespace).UpdateStatus(ctx, &s, metav1.UpdateOptions{}); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	for _, p := range held {
+		if !wanted[p.Service] {
+			if err := c.Cloud.Release(ctx, p.ID); err != nil && !errors.Is(err, virtax.ErrNotFound) {
+				failures = append(failures, err)
+			}
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// port makes the Service port's public port send to a node, keeping the node it has while that one serves.
+func (c *Controller) port(ctx context.Context, held map[string]virtax.PublicPort, name string, port corev1.ServicePort, machines []string) (virtax.PublicPort, error) {
+	p, have := held[name]
+	if len(machines) == 0 {
+		return p, nil
+	}
+	to := virtax.Target{Machine: machines[0], Port: uint32(port.NodePort)}
+	if !have {
+		public := uint32(port.NodePort)
+		if port.Port >= first && port.Port <= last {
+			public = uint32(port.Port)
+		}
+		return c.Cloud.Allocate(ctx, c.Range, name, public, to)
+	}
+	if p.To.Port == to.Port && slices.Contains(machines, p.To.Machine) {
+		return p, nil
+	}
+	return p, c.Cloud.Point(ctx, p.ID, to)
+}
+
+// nodeMachines gives the machines of the ready nodes, in the order of the nodes' names.
+func (c *Controller) nodeMachines(ctx context.Context) ([]string, error) {
+	nodes, err := c.Client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	byAddress, err := c.Cloud.MachinesByAddress(ctx, c.Network)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(nodes.Items, func(a, b corev1.Node) int { return strings.Compare(a.Name, b.Name) })
+	var out []string
+	for _, n := range nodes.Items {
+		ready := slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
+			return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
+		})
+		for _, a := range n.Status.Addresses {
+			if id := byAddress[a.Address]; ready && a.Type == corev1.NodeInternalIP && id != "" {
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
+}

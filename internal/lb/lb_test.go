@@ -1,0 +1,118 @@
+package lb
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
+)
+
+type cloud struct {
+	machines map[string]string
+	ports    []virtax.PublicPort
+	next     int
+}
+
+func (c *cloud) MachinesByAddress(context.Context, string) (map[string]string, error) {
+	return c.machines, nil
+}
+func (c *cloud) Ports(context.Context) ([]virtax.PublicPort, error) { return c.ports, nil }
+func (c *cloud) Allocate(_ context.Context, _, service string, port uint32, to virtax.Target) (virtax.PublicPort, error) {
+	c.next++
+	p := virtax.PublicPort{ID: fmt.Sprint("prt_", c.next), Address: "203.0.113.5", Port: port, To: to, Service: service}
+	c.ports = append(c.ports, p)
+	return p, nil
+}
+func (c *cloud) Point(_ context.Context, id string, to virtax.Target) error {
+	for i := range c.ports {
+		if c.ports[i].ID == id {
+			c.ports[i].To = to
+		}
+	}
+	return nil
+}
+func (c *cloud) Release(_ context.Context, id string) error {
+	for i, p := range c.ports {
+		if p.ID == id {
+			c.ports = append(c.ports[:i], c.ports[i+1:]...)
+			return nil
+		}
+	}
+	return virtax.ErrNotFound
+}
+
+func node(name, ip string) *corev1.Node {
+	return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{
+		Addresses:  []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip}},
+		Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+	}}
+}
+
+func service() *corev1.Service {
+	return &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web", UID: "u1"},
+		Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer,
+			Ports: []corev1.ServicePort{{Port: 80, NodePort: 31000, Protocol: corev1.ProtocolTCP}}},
+	}
+}
+
+func setup() (*Controller, *cloud, *fake.Clientset) {
+	v := &cloud{machines: map[string]string{"10.0.0.2": "mch_a", "10.0.0.3": "mch_b"}}
+	k := fake.NewClientset(node("a", "10.0.0.2"), node("b", "10.0.0.3"), service())
+	return &Controller{Cloud: v, Client: k, Network: "n", Range: "ports"}, v, k
+}
+
+func address(t *testing.T, k *fake.Clientset) []corev1.LoadBalancerIngress {
+	s, err := k.CoreV1().Services("default").Get(context.Background(), "web", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Status.LoadBalancer.Ingress
+}
+
+func TestAServiceGetsAPublicPortToItsNodePort(t *testing.T) {
+	c, v, k := setup()
+	for range 2 {
+		if err := c.Sync(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(v.ports) != 1 || v.ports[0].Port != 31000 || v.ports[0].To != (virtax.Target{Machine: "mch_a", Port: 31000}) {
+		t.Fatalf("%+v", v.ports)
+	}
+	in := address(t, k)
+	if len(in) != 1 || in[0].IP != "203.0.113.5" || in[0].Ports[0].Port != 31000 {
+		t.Fatalf("%+v", in)
+	}
+}
+
+func TestThePortMovesWhenItsNodeIsGone(t *testing.T) {
+	c, v, k := setup()
+	ctx := context.Background()
+	c.Sync(ctx)
+	k.CoreV1().Nodes().Delete(ctx, "a", metav1.DeleteOptions{})
+	if err := c.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.ports) != 1 || v.ports[0].To.Machine != "mch_b" {
+		t.Fatalf("%+v", v.ports)
+	}
+}
+
+func TestThePortIsGivenBackWithTheService(t *testing.T) {
+	c, v, k := setup()
+	ctx := context.Background()
+	c.Sync(ctx)
+	k.CoreV1().Services("default").Delete(ctx, "web", metav1.DeleteOptions{})
+	if err := c.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.ports) != 0 {
+		t.Fatalf("still held: %+v", v.ports)
+	}
+}
