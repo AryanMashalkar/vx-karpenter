@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,8 @@ type Machines interface {
 	Exit(ctx context.Context, name string) (code int32, done bool, err error)
 	Logs(ctx context.Context, name string, follow bool, tail int) (io.ReadCloser, error)
 	Exec(ctx context.Context, name string, command virtax.Command) (int, error)
+	// Dial connects to a TCP port of the machine at its address.
+	Dial(ctx context.Context, name, address string, port uint32) (net.Conn, error)
 }
 
 // Labels on a pod's machine, from which the pod is known again after a restart.
@@ -51,8 +54,8 @@ const (
 
 const defaultMemory, leastMemory = 256 << 20, 128 << 20
 
-// A machine that this many looks in a row do not find is gone.
-const lostAfter = 10
+// A machine that has not been seen for this long is gone.
+const lostAfter = time.Minute
 
 // Claims finds the virtax disk behind a volume claim.
 type Claims interface {
@@ -71,13 +74,22 @@ type Provider struct {
 	Retry   time.Duration // the first wait before a failed step is tried again
 	Recheck time.Duration // how often a joined machine is looked at again
 	Timeout time.Duration // of each call to virtax that Sync makes
+	// LostAfter is how long a pod's machine must be missing before the pod is failed.
+	LostAfter time.Duration
 
+	now    func() time.Time
+	second time.Duration // the unit of probes' times
+
+	telling  sync.Mutex // held while virtual-kubelet is told, before mu
 	mu       sync.Mutex
-	pods     map[string]*corev1.Pod // by namespace/name
-	starting map[string]*start      // of pods whose machine is not made yet, by namespace/name
-	logs     map[string]string      // of finished pods, whose machines are gone
-	discard  map[string]bool        // machines of finished pods, by name, still to be removed
-	misses   map[types.UID]int      // looks in a row that did not find a pod's machine
+	pods     map[string]*corev1.Pod  // by namespace/name
+	starting map[string]*start       // of pods whose machine is not made yet, by namespace/name
+	logs     map[string]string       // of finished pods, whose machines are gone
+	discard  map[string]bool         // machines of finished pods, by name, still to be removed
+	missing  map[types.UID]time.Time // since when a pod's machine has not been found
+	made     map[string]uint64       // which machine a pod has, by namespace/name: a new one, a new number
+	makes    uint64
+	leftover map[string]bool // machines of finished pods, by name, for Collect to remove
 	notify   func(*corev1.Pod)
 }
 
@@ -93,7 +105,8 @@ func New(machines Machines, network string, claims Claims) *Provider {
 	return &Provider{Retry: time.Second, Recheck: 30 * time.Second, Timeout: 30 * time.Second,
 		machines: machines, network: network, claims: claims, notify: func(*corev1.Pod) {},
 		pods: map[string]*corev1.Pod{}, starting: map[string]*start{}, logs: map[string]string{},
-		discard: map[string]bool{}, misses: map[types.UID]int{}}
+		discard: map[string]bool{}, missing: map[types.UID]time.Time{}, made: map[string]uint64{}, leftover: map[string]bool{},
+		LostAfter: lostAfter, now: time.Now, second: time.Second}
 }
 
 // MachineName is what the machine of a pod is called.
@@ -118,6 +131,9 @@ func unsupported(pod *corev1.Pod) string {
 		if v.Projected == nil && v.PersistentVolumeClaim == nil {
 			return "volume " + v.Name + ": only volume claims are supported"
 		}
+	}
+	if why := badProbe(pod.Spec.Containers[0]); why != "" {
+		return why
 	}
 	mounted := map[string]bool{}
 	for _, m := range pod.Spec.Containers[0].VolumeMounts {
@@ -195,18 +211,25 @@ func (p *Provider) CreatePod(ctx context.Context, pod *corev1.Pod) error {
 	var s *start
 	var again context.Context
 	if err != nil {
-		s = &start{uid: pod.UID, done: make(chan struct{})}
-		again, s.stop = context.WithCancel(context.Background())
-		p.starting[k] = s
+		s, again = p.newStart(k, pod.UID)
 	}
 	p.mu.Unlock()
 	p.tell(pod)
 	if s != nil {
-		go p.retry(again, s, k, pod)
+		go p.retry(again, s, k, pod, nil, 0)
 	} else {
 		p.started(k, pod)
 	}
 	return nil
+}
+
+// newStart notes that the pod's machine is being tried for. The lock is held.
+func (p *Provider) newStart(k string, uid types.UID) (*start, context.Context) {
+	s := &start{uid: uid, done: make(chan struct{})}
+	ctx, stop := context.WithCancel(context.Background())
+	s.stop = stop
+	p.starting[k] = s
+	return s, ctx
 }
 
 // run makes the pod's machine.
@@ -226,16 +249,32 @@ func (p *Provider) run(ctx context.Context, pod *corev1.Pod) error {
 	return p.machines.Run(ctx, w)
 }
 
-// retry runs the pod until its machine is made or ctx says the pod is being deleted.
-func (p *Provider) retry(ctx context.Context, s *start, k string, pod *corev1.Pod) {
+// retry runs the pod until its machine is made or ctx says the pod is being deleted. before, if given, removes the
+// machine that was there, and must have worked first. Nothing is tried for delay.
+func (p *Provider) retry(ctx context.Context, s *start, k string, pod *corev1.Pod, before func(context.Context) error, delay time.Duration) {
 	defer close(s.done)
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(delay):
+	}
 	for wait := p.Retry; ; wait = min(2*wait, time.Minute) {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(wait):
 		}
-		err := p.run(ctx, pod)
+		var err error
+		if before != nil {
+			one, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			if err = before(one); err == nil {
+				before = nil
+			}
+			cancel()
+		}
+		if err == nil {
+			err = p.run(ctx, pod)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -276,20 +315,32 @@ func (p *Provider) halt(k string, uid types.UID) {
 	<-s.done
 }
 
+// started looks after a pod's machine that is there: it is joined to the Services and probed.
 func (p *Provider) started(k string, pod *corev1.Pod) {
+	p.mu.Lock()
+	p.makes++
+	made := p.makes
+	p.made[k] = made
+	p.mu.Unlock()
 	if p.Join != nil {
-		go p.join(k, MachineName(pod), pod.Namespace)
+		go p.join(k, made, MachineName(pod), pod.Namespace)
+	}
+	if probe := pod.Spec.Containers[0].ReadinessProbe; probe != nil {
+		go p.probe(k, made, probe, false)
+	}
+	if probe := pod.Spec.Containers[0].LivenessProbe; probe != nil {
+		go p.probe(k, made, probe, true)
 	}
 }
 
 // join keeps the pod's machine joined for as long as the pod is there: a machine takes a moment to come up, loses
 // the agent when it is restarted, and the relay may move.
-func (p *Provider) join(k, machine, namespace string) {
+func (p *Provider) join(k string, made uint64, machine, namespace string) {
 	wait, said := p.Retry, ""
 	for {
 		p.mu.Lock()
 		pod, there := p.pods[k]
-		wanted := there && MachineName(pod) == machine && !finished(pod)
+		wanted := there && p.made[k] == made && MachineName(pod) == machine && !finished(pod)
 		p.mu.Unlock()
 		if !wanted {
 			return
@@ -317,17 +368,36 @@ func (p *Provider) UpdatePod(ctx context.Context, pod *corev1.Pod) error {
 	k := key(pod.Namespace, pod.Name)
 	p.mu.Lock()
 	known, ok := p.pods[k]
+	if ok && known.UID == pod.UID {
+		// virtual-kubelet has filled in what the environment is taken from, which a restart needs.
+		updated := pod.DeepCopy()
+		updated.Status = known.Status
+		p.pods[k] = updated
+	}
 	p.mu.Unlock()
 	if !ok || known.UID == pod.UID {
 		return nil
 	}
 	p.halt(k, known.UID)
-	if err := p.machines.Delete(ctx, MachineName(known)); err != nil && !errors.Is(err, virtax.ErrNotFound) {
-		return err
-	}
+	remove := p.remove(MachineName(known))
 	// Nothing is told of the earlier pod: virtual-kubelet knows it by the name, which is now this one's.
+	err := remove(ctx)
 	p.forget(known)
-	return p.CreatePod(ctx, pod)
+	if err == nil || unsupported(pod) != "" {
+		// Collect removes what is left of an earlier pod that no one waits for.
+		return p.CreatePod(ctx, pod)
+	}
+	// Given an error, virtual-kubelet would call a pod that is never restarted Failed for good.
+	log.Printf("pod %s: removing the earlier pod of this name: %v", k, err)
+	pod = pod.DeepCopy()
+	pod.Status = status(pod, virtax.State{Waiting: err.Error()})
+	p.mu.Lock()
+	p.pods[k] = pod.DeepCopy()
+	s, again := p.newStart(k, pod.UID)
+	p.mu.Unlock()
+	p.tell(pod)
+	go p.retry(again, s, k, pod, remove, 0)
+	return nil
 }
 
 // forget drops what is kept of the pod, unless its name is another pod's by now.
@@ -336,10 +406,12 @@ func (p *Provider) forget(pod *corev1.Pod) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.discard, MachineName(pod))
-	delete(p.misses, pod.UID)
+	delete(p.leftover, MachineName(pod))
+	delete(p.missing, pod.UID)
 	if known, ok := p.pods[k]; ok && known.UID == pod.UID {
 		delete(p.pods, k)
 		delete(p.logs, k)
+		delete(p.made, k)
 	}
 }
 
@@ -391,6 +463,7 @@ func (p *Provider) Collect(ctx context.Context, node string, api func(context.Co
 	for _, pod := range p.pods {
 		known[string(pod.UID)] = pod.DeepCopy()
 	}
+	leftover := maps.Clone(p.leftover)
 	p.mu.Unlock()
 	var failures []error
 	for name, uid := range owned {
@@ -401,9 +474,14 @@ func (p *Provider) Collect(ctx context.Context, node string, api func(context.Co
 		case pod == nil && mine != nil:
 			err = p.DeletePod(ctx, mine)
 		// A finished pod that is known here has its own removal, or keeps its machine for its logs.
-		case pod == nil, mine == nil && finished(pod) && pod.Spec.NodeName == node:
+		case pod == nil, mine == nil && finished(pod) && pod.Spec.NodeName == node,
+			leftover[name] && mine != nil && finished(mine):
 			// Asked to stop first: its volumes may hold what is not yet written.
-			err = p.machines.Delete(ctx, name)
+			if err = p.machines.Delete(ctx, name); err == nil || errors.Is(err, virtax.ErrNotFound) {
+				p.mu.Lock()
+				delete(p.leftover, name)
+				p.mu.Unlock()
+			}
 		default:
 			continue
 		}
@@ -418,11 +496,19 @@ func finished(pod *corev1.Pod) bool {
 	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 }
 
+// tell gives virtual-kubelet the pod as it is now: of two that change a pod at once, neither's word may come last
+// with what the other has changed since.
 func (p *Provider) tell(pod *corev1.Pod) {
+	p.telling.Lock()
+	defer p.telling.Unlock()
 	p.mu.Lock()
 	notify := p.notify
+	if known, ok := p.pods[key(pod.Namespace, pod.Name)]; ok && known.UID == pod.UID {
+		pod = known
+	}
+	pod = pod.DeepCopy()
 	p.mu.Unlock()
-	notify(pod.DeepCopy())
+	notify(pod)
 }
 
 // NotifyPods keeps the function that is told of status changes.
@@ -490,6 +576,10 @@ func (p *Provider) Sync(ctx context.Context) error {
 	states, err := p.machines.States(listing)
 	cancel()
 	if err != nil {
+		// What could not be looked for has not been missing.
+		p.mu.Lock()
+		clear(p.missing)
+		p.mu.Unlock()
 		return err
 	}
 	by := map[string]virtax.State{}
@@ -500,12 +590,13 @@ func (p *Provider) Sync(ctx context.Context) error {
 	for _, pod := range live {
 		s, ok := by[MachineName(pod)]
 		p.mu.Lock()
+		since, missed := p.missing[pod.UID]
 		if ok {
-			delete(p.misses, pod.UID)
-		} else {
-			p.misses[pod.UID]++
+			delete(p.missing, pod.UID)
+		} else if !missed {
+			p.missing[pod.UID] = p.now()
 		}
-		lost := p.misses[pod.UID] >= lostAfter
+		lost := !ok && missed && p.now().Sub(since) >= p.LostAfter
 		p.mu.Unlock()
 		if lost {
 			p.lose(pod)
@@ -584,23 +675,35 @@ func (p *Provider) keep(pod *corev1.Pod, also func(k string)) bool {
 	k := key(pod.Namespace, pod.Name)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if known, ok := p.pods[k]; !ok || known.UID != pod.UID {
+	known, ok := p.pods[k]
+	// What was read of a machine that is being replaced is dropped.
+	if _, starting := p.starting[k]; !ok || known.UID != pod.UID || starting || restarts(known) != restarts(pod) {
 		return false
+	}
+	// Whether it is ready is the readiness probe's to say, which may have spoken since pod was copied.
+	if pod.Spec.Containers[0].ReadinessProbe != nil && !finished(pod) && len(known.Status.ContainerStatuses) > 0 &&
+		len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].State.Running != nil &&
+		known.Status.ContainerStatuses[0].State.Running != nil {
+		setReady(&pod.Status, known.Status.ContainerStatuses[0].Ready)
 	}
 	p.pods[k] = pod.DeepCopy()
 	also(k)
 	return true
 }
 
+func restarts(pod *corev1.Pod) int32 {
+	if len(pod.Status.ContainerStatuses) == 0 {
+		return 0
+	}
+	return pod.Status.ContainerStatuses[0].RestartCount
+}
+
 // lose fails a pod whose machine is no more, so that what made the pod can make another.
 func (p *Provider) lose(pod *corev1.Pod) {
 	pod.Status = status(pod, virtax.State{Ended: true, ExitCode: 255})
 	pod.Status.Reason, pod.Status.Message = "MachineLost", "the pod's machine is gone"
-	name, uid := MachineName(pod), pod.UID
-	if p.keep(pod, func(string) {
-		delete(p.misses, uid)
-		p.discard[name] = true // its boot disk may be left
-	}) {
+	// Nothing is removed: a machine that was only out of sight keeps what it holds until its pod is deleted.
+	if p.keep(pod, func(string) { delete(p.missing, pod.UID) }) {
 		p.tell(pod)
 	}
 }
@@ -618,13 +721,19 @@ func status(pod *corev1.Pod, s virtax.State) corev1.PodStatus {
 	if len(pod.Spec.Containers) > 0 {
 		container.Name, container.Image = pod.Spec.Containers[0].Name, pod.Spec.Containers[0].Image
 	}
-	var before corev1.ContainerState
+	var previous corev1.ContainerStatus
 	if len(pod.Status.ContainerStatuses) > 0 {
-		before = pod.Status.ContainerStatuses[0].State
+		previous = pod.Status.ContainerStatuses[0]
 	}
+	before := previous.State
+	container.RestartCount, container.LastTerminationState = previous.RestartCount, previous.LastTerminationState
 	switch {
 	case s.Running:
 		out.Phase, container.Ready, container.Started = corev1.PodRunning, true, new(true)
+		if len(pod.Spec.Containers) > 0 && pod.Spec.Containers[0].ReadinessProbe != nil {
+			// Not until the probe has passed, and then as it last said.
+			container.Ready = before.Running != nil && previous.Ready
+		}
 		if container.State.Running = before.Running; container.State.Running == nil {
 			container.State.Running = &corev1.ContainerStateRunning{StartedAt: metav1.Now()}
 		}
@@ -643,6 +752,9 @@ func status(pod *corev1.Pod, s virtax.State) corev1.PodStatus {
 		}
 	default:
 		container.State.Waiting = &corev1.ContainerStateWaiting{Reason: "ContainerCreating", Message: s.Waiting}
+		if container.RestartCount > 0 {
+			out.Phase, container.State.Waiting.Reason = corev1.PodRunning, restartingReason
+		}
 	}
 	out.ContainerStatuses = []corev1.ContainerStatus{container}
 	ready := corev1.ConditionFalse
@@ -671,7 +783,11 @@ func (p *Provider) GetContainerLogs(ctx context.Context, namespace, name, _ stri
 	if ok {
 		return io.NopCloser(strings.NewReader(kept)), nil
 	}
-	return p.machines.Logs(ctx, MachineName(pod), opts.Follow, opts.Tail)
+	logs, err := p.machines.Logs(ctx, MachineName(pod), opts.Follow, opts.Tail)
+	if errors.Is(err, virtax.ErrNotFound) && finished(pod) {
+		return nil, errdefs.NotFound("the logs of this finished pod are gone, and so is its machine: vx-kubelet keeps them in memory only, and has been restarted since, or could not read them")
+	}
+	return logs, err
 }
 
 var errNotBuilt = errdefs.InvalidInput("not supported for pods that are virtax machines yet")

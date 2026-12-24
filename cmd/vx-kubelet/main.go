@@ -116,6 +116,7 @@ func main() {
 		c.Node.Spec.Taints = []corev1.Taint{{Key: taint, Value: "virtax", Effect: corev1.TaintEffectNoSchedule}}
 		c.Node.Labels["kubernetes.io/os"] = "linux"
 		c.Node.Labels["kubernetes.io/arch"] = "amd64"
+		ready(c.Node)
 		room := corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(env("NODE_CPU", "64")),
 			corev1.ResourceMemory: resource.MustParse(env("NODE_MEMORY", "256Gi")),
@@ -131,6 +132,22 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Before virtual-kubelet starts: what it finds here it does not create again, so running pods stay as they are.
+	for {
+		all, err := listPods(ctx, client)
+		if err == nil {
+			err = provider.Recover(ctx, name, all)
+		}
+		if err == nil {
+			break
+		}
+		log.Printf("taking up the node's pods: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
 	go func() {
 		for ctx.Err() == nil {
 			if err := provider.Sync(ctx); err != nil {
@@ -143,13 +160,7 @@ func main() {
 	go func() {
 		for ctx.Err() == nil {
 			one, cancel := context.WithTimeout(ctx, 5*time.Minute)
-			err := provider.Collect(one, name, func(ctx context.Context) ([]corev1.Pod, error) {
-				all, err := client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
-				if err != nil {
-					return nil, err
-				}
-				return all.Items, nil
-			})
+			err := provider.Collect(one, name, func(ctx context.Context) ([]corev1.Pod, error) { return listPods(ctx, client) })
 			cancel()
 			if err != nil {
 				log.Print(err)
@@ -171,6 +182,26 @@ func main() {
 	}()
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Fatal(err)
+	}
+}
+
+func listPods(ctx context.Context, client kubernetes.Interface) ([]corev1.Pod, error) {
+	all, err := client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return all.Items, nil
+}
+
+// ready has the node say from the start that it is ready. Left unsaid until virtual-kubelet says so, a restart would
+// show the node as not ready for a moment, and Kubernetes would mark its pods not ready.
+func ready(node *corev1.Node) {
+	for i, c := range node.Status.Conditions {
+		status := corev1.ConditionFalse
+		if c.Type == corev1.NodeReady {
+			status = corev1.ConditionTrue
+		}
+		node.Status.Conditions[i].Status, node.Status.Conditions[i].Reason = status, "VirtualNode"
 	}
 }
 

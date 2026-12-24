@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +35,34 @@ type fake struct {
 	owned       map[string]string // machines and boot disks there are, by name, with their pod's uid
 	discardFail int               // how many discards fail
 	hang        string            // the machine whose exit code is never answered
+	deleteFail  int               // how many deletes fail
+	listFails   bool              // the API cannot be reached
+	logsGone    bool              // the machine whose logs are asked for is not there
+	// probe, if set, answers commands run in a machine; listening, connections to its ports.
+	probe     func(args []string) (int, error)
+	listening func(address string, port uint32) (net.Conn, error)
+}
+
+func (f *fake) Dial(_ context.Context, _, address string, port uint32) (net.Conn, error) {
+	f.mu.Lock()
+	listening := f.listening
+	f.mu.Unlock()
+	if listening == nil {
+		return nil, errors.New("nothing listens there")
+	}
+	return listening(address, port)
+}
+
+func (f *fake) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
+func (f *fake) deletes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.deleted)
 }
 
 func (f *fake) runs() int {
@@ -61,12 +90,28 @@ func (f *fake) Run(_ context.Context, w virtax.Workload) error {
 	f.ran = append(f.ran, w)
 	return nil
 }
-func (f *fake) States(context.Context) ([]virtax.State, error) { return f.states, nil }
+func (f *fake) States(context.Context) ([]virtax.State, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listFails {
+		return nil, errors.New("virtax cannot be reached")
+	}
+	return f.states, nil
+}
 func (f *fake) Delete(_ context.Context, n string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteFail > 0 {
+		f.deleteFail--
+		return errors.New("virtax cannot be reached")
+	}
 	f.deleted = append(f.deleted, n)
 	return nil
 }
 func (f *fake) Logs(context.Context, string, bool, int) (io.ReadCloser, error) {
+	if f.logsGone {
+		return nil, virtax.ErrNotFound
+	}
 	return io.NopCloser(strings.NewReader(f.logs)), nil
 }
 
@@ -310,6 +355,12 @@ func (f *fake) Discard(_ context.Context, n string) error {
 }
 
 func (f *fake) Exec(_ context.Context, name string, c virtax.Command) (int, error) {
+	f.mu.Lock()
+	probe := f.probe
+	f.mu.Unlock()
+	if probe != nil {
+		return probe(c.Args)
+	}
 	f.ran = append(f.ran, virtax.Workload{Name: name, Command: c.Args})
 	io.WriteString(c.Stdout, "out")
 	return len(c.Args) - 1, nil
@@ -379,8 +430,15 @@ func TestAFinishedJobIsReportedEvenWhenItsMachineCannotBeRemovedYet(t *testing.T
 	}
 }
 
-func TestAPodWhoseMachineIsGoneFailsAfterAFewLooks(t *testing.T) {
+// A machine can be missing from a list for a moment, as while its worker restarts. Only one that stays away is lost,
+// and even then it is not torn down: it may yet come back with what it holds.
+func TestAPodWhoseMachineStaysAwayFailsAndItsMachineIsNotForced(t *testing.T) {
 	p, f, told := setup(t)
+	if p.LostAfter != time.Minute {
+		t.Fatal("lost after", p.LostAfter)
+	}
+	now := time.Now()
+	p.now = func() time.Time { return now }
 	ctx := context.Background()
 	p.CreatePod(ctx, pod())
 	told()
@@ -388,21 +446,56 @@ func TestAPodWhoseMachineIsGoneFailsAfterAFewLooks(t *testing.T) {
 	f.states = up
 	p.Sync(ctx)
 	told()
-	// One miss that does not last is nothing.
+	// Many looks in a few seconds are nothing, and nor are two misses with a sighting between.
 	f.states = nil
-	p.Sync(ctx)
+	for range 100 {
+		p.Sync(ctx)
+		now = now.Add(100 * time.Millisecond)
+	}
 	f.states = up
 	p.Sync(ctx)
 	f.states = nil
-	for range lostAfter - 1 {
-		p.Sync(ctx)
-	}
+	p.Sync(ctx)
+	now = now.Add(59 * time.Second)
+	p.Sync(ctx)
+	// Nor is the time virtax could not be asked.
+	f.listFails = true
+	p.Sync(ctx)
+	f.listFails = false
+	now = now.Add(time.Hour)
+	p.Sync(ctx)
 	if got := told(); got != nil {
 		t.Fatalf("too soon: %+v", got.Status)
 	}
+	now = now.Add(time.Minute)
 	p.Sync(ctx)
 	if got := told(); got == nil || got.Status.Phase != corev1.PodFailed || got.Status.Reason != "MachineLost" {
 		t.Fatalf("%+v", got)
+	}
+	p.Sync(ctx)
+	if len(f.discarded) != 0 || len(f.deleted) != 0 {
+		t.Fatal("torn down", f.discarded, f.deleted)
+	}
+}
+
+// virtual-kubelet calls a pod that is never restarted Failed for good when told of an error.
+func TestAnEarlierPodThatCannotBeRemovedYetDoesNotFailTheNewOne(t *testing.T) {
+	p, f, _ := setup(t)
+	p.Retry = time.Millisecond
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	f.set(func() { f.deleteFail = 3 })
+	next := pod()
+	next.UID = "22222222-cccc"
+	if err := p.UpdatePod(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if q, err := p.GetPod(ctx, "default", "web"); err != nil || q.UID != next.UID || q.Status.Phase != corev1.PodPending {
+		t.Fatal(q, err)
+	}
+	eventually(t, func() bool { return f.runs() == 2 })
+	if got := f.deletes(); !slices.Equal(got, []string{"default-web-0b1c2d3e"}) {
+		t.Fatal(got)
 	}
 }
 
