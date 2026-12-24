@@ -236,3 +236,5 @@ func TestAPodIsAskedToStopSoThatItsDataIsWritten(t *testing.T) {
 		t.Fatalf("stops: %v", m.forced)
 	}
 }
+
+func machines(name string) []*cluster.Placed { return []*cluster.Placed{{Id: "mch_1", Name: name}} }

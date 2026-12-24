@@ -6,3 +6,4 @@ killtest/results.txt
 /vx-karpenter
 e2e/vx-kubelet
 e2e/pods-results.txt
+e2e/install-results.txt

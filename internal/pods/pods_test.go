@@ -1,6 +1,7 @@
 package pods
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilexec "k8s.io/client-go/util/exec"
 
 	"github.com/virtual-kubelet/virtual-kubelet/node/api"
 
@@ -230,4 +232,37 @@ func TestAPartOfAVolumeIsNotSupported(t *testing.T) {
 func (f *fake) Discard(_ context.Context, n string) error {
 	f.discarded = append(f.discarded, n)
 	return nil
+}
+
+func (f *fake) Exec(_ context.Context, name string, c virtax.Command) (int, error) {
+	f.ran = append(f.ran, virtax.Workload{Name: name, Command: c.Args})
+	io.WriteString(c.Stdout, "out")
+	return len(c.Args) - 1, nil
+}
+
+type attach struct{ out bytes.Buffer }
+
+func (a *attach) Stdin() io.Reader            { return nil }
+func (a *attach) Stdout() io.WriteCloser      { return nopCloser{&a.out} }
+func (a *attach) Stderr() io.WriteCloser      { return nil }
+func (a *attach) TTY() bool                   { return true }
+func (a *attach) Resize() <-chan api.TermSize { return nil }
+
+type nopCloser struct{ io.Writer }
+
+func (nopCloser) Close() error { return nil }
+
+func TestExecRunsInThePodsMachineAndSaysHowItEnded(t *testing.T) {
+	p, f, _ := setup(t)
+	ctx := context.Background()
+	p.CreatePod(ctx, pod())
+	io1 := &attach{}
+	if err := p.RunInContainer(ctx, "default", "web", "c", []string{"true"}, io1); err != nil || io1.out.String() != "out" {
+		t.Fatal(err, io1.out.String())
+	}
+	err := p.RunInContainer(ctx, "default", "web", "c", []string{"a", "b", "c"}, &attach{})
+	var exit utilexec.CodeExitError
+	if !errors.As(err, &exit) || exit.Code != 2 || f.ran[len(f.ran)-1].Name != "default-web-0b1c2d3e" {
+		t.Fatal(err, f.ran)
+	}
 }

@@ -4,6 +4,7 @@ package virtax
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"strings"
@@ -62,10 +63,18 @@ type Client struct {
 }
 
 // Dial connects to api: host:port of a control node (plaintext, as virtax serves it inside), or https://name.
-func Dial(api, key, cluster string) (*Client, error) {
+// ca, when given, is what https://name is trusted by in place of the system's roots, as virtax's own issuer needs.
+func Dial(api, key, cluster string, ca []byte) (*Client, error) {
 	creds := insecure.NewCredentials()
 	if name, ok := strings.CutPrefix(api, "https://"); ok {
-		api, creds = name+":443", credentials.NewTLS(&tls.Config{ServerName: name, MinVersion: tls.VersionTLS12})
+		config := &tls.Config{ServerName: name, MinVersion: tls.VersionTLS12}
+		if len(ca) > 0 {
+			config.RootCAs = x509.NewCertPool()
+			if !config.RootCAs.AppendCertsFromPEM(ca) {
+				return nil, errors.New("the CA given holds no certificate")
+			}
+		}
+		api, creds = name+":443", credentials.NewTLS(config)
 	}
 	bearer := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		return invoker(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+key), method, req, reply, cc, opts...)

@@ -22,7 +22,7 @@ func main() {
 	if cluster == "" {
 		cluster = "default"
 	}
-	machines := lo.Must(virtax.Dial(os.Getenv("VIRTAX_API"), os.Getenv("VIRTAX_API_KEY"), cluster))
+	machines := lo.Must(virtax.Dial(os.Getenv("VIRTAX_API"), os.Getenv("VIRTAX_API_KEY"), cluster, []byte(os.Getenv("VIRTAX_CA"))))
 	bare := provider.New(op.GetClient(), machines, lo.Must(jointoken.New(op.GetClient(), op.GetConfig())))
 	decorated := overlay.Decorate(bare, op.GetClient(), op.InstanceTypeStore)
 	repair := lo.Must(health.NewRepairPolicyMatcher(ctx, decorated))

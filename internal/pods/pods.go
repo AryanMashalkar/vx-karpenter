@@ -4,6 +4,7 @@ package pods
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	utilexec "k8s.io/client-go/util/exec"
 	statsv1alpha1 "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
 
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
@@ -31,6 +33,7 @@ type Machines interface {
 	Discard(ctx context.Context, name string) error
 	Exit(ctx context.Context, name string) (code int32, done bool, err error)
 	Logs(ctx context.Context, name string, follow bool, tail int) (io.ReadCloser, error)
+	Exec(ctx context.Context, name string, command virtax.Command) (int, error)
 }
 
 // Labels on a pod's machine, from which the pod is known again after a restart.
@@ -409,9 +412,52 @@ func (p *Provider) GetContainerLogs(ctx context.Context, namespace, name, _ stri
 
 var errNotBuilt = errdefs.InvalidInput("not supported for pods that are virtax machines yet")
 
-// RunInContainer is not built yet.
-func (p *Provider) RunInContainer(context.Context, string, string, string, []string, api.AttachIO) error {
-	return errNotBuilt
+// RunInContainer runs a command in the pod's machine, as kubectl exec asks.
+func (p *Provider) RunInContainer(ctx context.Context, namespace, name, _ string, args []string, attach api.AttachIO) error {
+	pod, err := p.GetPod(ctx, namespace, name)
+	if err != nil {
+		return err
+	}
+	command := virtax.Command{Args: args, TTY: attach.TTY(), Stdin: attach.Stdin(), Stdout: io.Discard, Stderr: io.Discard}
+	if out := attach.Stdout(); out != nil {
+		command.Stdout = out
+		defer out.Close()
+	}
+	if errs := attach.Stderr(); errs != nil {
+		command.Stderr = errs
+		defer errs.Close()
+	}
+	if sizes := attach.Resize(); sizes != nil {
+		resize := make(chan virtax.Size)
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			for {
+				select {
+				case <-done:
+					return
+				case s, ok := <-sizes:
+					if !ok {
+						return
+					}
+					select {
+					case resize <- virtax.Size{Columns: uint32(s.Width), Rows: uint32(s.Height)}:
+					case <-done:
+						return
+					}
+				}
+			}
+		}()
+		command.Resize = resize
+	}
+	code, err := p.machines.Exec(ctx, MachineName(pod), command)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return utilexec.CodeExitError{Err: fmt.Errorf("command terminated with exit code %d", code), Code: code}
+	}
+	return nil
 }
 
 // AttachToContainer is not built yet.
