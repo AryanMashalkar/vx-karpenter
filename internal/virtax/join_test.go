@@ -5,9 +5,12 @@ import (
 	"context"
 	insidepb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/inside"
 	cmachine "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/machine"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"net"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -23,11 +26,11 @@ func TestJoinPutsTheAgentInTheMachineAndLeavesItRunning(t *testing.T) {
 	if err := c.Join(context.Background(), "p", program, []string{"agent", "-relay", "r:1"}, map[string]string{"T": "s"}); err != nil {
 		t.Fatal(err)
 	}
-	if string(written.start.GetPath()) != "/.vx-mesh" || written.start.GetMode() != 0o755 || !bytes.Equal(written.content.Bytes(), program) {
+	if !strings.HasPrefix(string(written.start.GetPath()), "/.vx-mesh-") || written.start.GetMode() != 0o755 || !bytes.Equal(written.content.Bytes(), program) {
 		t.Fatal(written.start, written.content.Len())
 	}
 	run := started.exec
-	if !run.GetKeep() || run.GetCommand()[0] != "/.vx-mesh" || run.GetCommand()[1] != "agent" || run.GetEnv()["T"] != "s" {
+	if !run.GetKeep() || run.GetCommand()[0] != string(written.start.GetPath()) || run.GetCommand()[1] != "agent" || run.GetEnv()["T"] != "s" {
 		t.Fatal(run)
 	}
 }
@@ -44,6 +47,13 @@ func TestJoinSaysWhatTheAgentSaidWhenItDoesNotStart(t *testing.T) {
 type fsWritten struct {
 	start   *fspb.WriteStart
 	content bytes.Buffer
+}
+
+func (f writingFs) Stat(_ context.Context, r *fspb.StatRequest) (*fspb.Entry, error) {
+	if start := f.written.start; start == nil || string(start.GetPath()) != string(r.GetPath()) {
+		return nil, status.Error(codes.NotFound, "no such file")
+	}
+	return &fspb.Entry{Size: uint64(f.written.content.Len())}, nil
 }
 
 type writingFs struct {
@@ -101,4 +111,17 @@ func dialJoin(t *testing.T, m *podMachines, w *fsWritten, e *startedExec) *Clien
 		t.Fatal(err)
 	}
 	return New(conn, "test")
+}
+
+func TestJoiningAgainDoesNotWriteTheAgentAgain(t *testing.T) {
+	var written fsWritten
+	c := dialJoin(t, &podMachines{listed: machines("p")}, &written, &startedExec{})
+	for range 2 {
+		if err := c.Join(context.Background(), "p", []byte("program"), []string{"agent"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if written.content.String() != "program" {
+		t.Fatalf("%q", written.content.String())
+	}
 }

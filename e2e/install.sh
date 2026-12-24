@@ -81,7 +81,7 @@ mesh_diagnose() {
   kubectl get pods,svc -A -o wide
   kubectl logs -n vx-system deploy/vx-kubelet -c vx-kubelet --tail=20
   kubectl logs -n vx-system deploy/vx-relay --tail=20
-  kubectl exec client -- sh -c 'cat /etc/resolv.conf; ls -l /.vx-mesh; ps; nslookup api.default.svc.cluster.local'
+  kubectl exec client -- sh -c 'cat /etc/resolv.conf; ls -l /.vx-mesh-*; ps; nslookup api.default.svc.cluster.local'
 }
 t=$(now)
 until_ok 60 calls api:8000 || { mesh_diagnose; exit 1; }

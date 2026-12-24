@@ -54,6 +54,15 @@ func serveRelay(services string) error {
 }
 
 func serveAgent(relay, services, dns, namespace string) error {
+	// vx-kubelet runs this again from time to time, which one already serving as asked answers for.
+	running, err := mesh.Replace(os.Args, os.Getenv(mesh.TokenEnv))
+	if err != nil {
+		return err
+	}
+	if running {
+		fmt.Println("ready")
+		os.Exit(0)
+	}
 	tcp, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(tcpPort))
 	if err != nil {
 		return err

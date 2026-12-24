@@ -167,7 +167,8 @@ func join(machines *virtax.Client, client kubernetes.Interface, program []byte, 
 		}
 		var relay string
 		for _, p := range relays.Items {
-			if p.Status.Phase == corev1.PodRunning && p.Status.HostIP != "" {
+			// One being replaced still runs for a moment.
+			if p.Status.Phase == corev1.PodRunning && p.Status.HostIP != "" && p.DeletionTimestamp == nil {
 				relay = net.JoinHostPort(p.Status.HostIP, strconv.Itoa(mesh.RelayPort))
 			}
 		}
