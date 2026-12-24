@@ -1,6 +1,14 @@
 #!/bin/sh
 # Runs inside a machine as its main command. Arguments: MODE SERVER_NAME TOKEN
 # MODE: server | cold | template
+# A virtax machine's init leaves cgroups unmounted; k3s needs them, as k3d sets them up in Docker.
+if [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then
+  mkdir -p /sys/fs/cgroup && mount -t cgroup2 none /sys/fs/cgroup
+fi
+mkdir -p /sys/fs/cgroup/init
+for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo "$p" >/sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true; done
+for c in $(cat /sys/fs/cgroup/cgroup.controllers); do echo "+$c" >/sys/fs/cgroup/cgroup.subtree_control || true; done
+mount --make-rshared /
 mode=$1 server=$2 token=$3
 export PATH="$PATH:/bin/aux"
 
