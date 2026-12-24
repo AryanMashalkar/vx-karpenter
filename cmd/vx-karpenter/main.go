@@ -1,7 +1,9 @@
-// vx-karpenter runs Karpenter with virtax as its cloud.
+// vx-karpenter runs Karpenter with virtax as its cloud. "vx-karpenter point" makes the point that nodes are restored
+// from.
 package main
 
 import (
+	"log"
 	"os"
 
 	"github.com/samber/lo"
@@ -20,6 +22,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "point" {
+		if err := makePoint(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	ctx, op := operator.NewOperator()
 	cluster := lo.Must(clustername.Get(ctx, os.Getenv("CLUSTER_NAME"), kubernetes.NewForConfigOrDie(op.GetConfig())))
 	machines := lo.Must(virtax.Dial(os.Getenv("VIRTAX_API"), os.Getenv("VIRTAX_API_KEY"), cluster, []byte(os.Getenv("VIRTAX_CA"))))

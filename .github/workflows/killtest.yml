@@ -3,7 +3,7 @@ name: killtest
 on:
   workflow_dispatch:
   push:
-    paths: ["killtest/**", ".github/workflows/killtest.yml"]
+    paths: ["killtest/**", "internal/point/node.sh", ".github/workflows/killtest.yml"]
 permissions:
   contents: read
 concurrency:

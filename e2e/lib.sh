@@ -21,7 +21,7 @@ start() { # name memory mode server
   id=$(vx machine create "$disk" --name "$1" --cpus 2 --memory "$2" --net "eth0=$NET" --json \
     --command /bin/sh --command -c -- 'while [ ! -f /vxk-go ]; do sleep 0.1; done; /bin/sh /vxk-node.sh "$@"; echo "node.sh ended with $?"; sleep 3600' vxk "$3" "$4" "${JOIN:-$TOKEN}" | jq -r .id)
   timeout 180 vx machine wait "$id" running >/dev/null
-  vx machine fs write "$id" /vxk-node.sh --input killtest/node.sh >/dev/null
+  vx machine fs write "$id" /vxk-node.sh --input internal/point/node.sh >/dev/null
   vx machine exec "$id" -- touch /vxk-go
   echo "$id"
 }

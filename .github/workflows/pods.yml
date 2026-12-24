@@ -3,7 +3,7 @@ name: pods
 on:
   workflow_dispatch:
   push:
-    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/pods.sh", "deploy/storage.yaml", "e2e/lib.sh", "killtest/node.sh", "go.mod", ".github/workflows/pods.yml"]
+    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/pods.sh", "deploy/storage.yaml", "e2e/lib.sh", "go.mod", ".github/workflows/pods.yml"]
 permissions:
   contents: read
 concurrency:
