@@ -66,7 +66,6 @@ jobs:
           echo "::add-mask::$VIRTAX_API_KEY"
           export VIRTAX_API_KEY
           vx node list
-          bash killtest/probe.sh
           bash killtest/killtest.sh
       - name: What went wrong
         if: failure()
@@ -75,7 +74,7 @@ jobs:
           export VIRTAX_API_KEY=$(cat ~/virtax/.virtax-state/api-key)
           vx machine list || true
           for m in $(vx machine list --json | jq -r '.machines[].id'); do
-            echo "=== $m"; vx machine get "$m" || true; vx machine logs "$m" 2>&1 | tail -80 || true
+            echo "=== $m"; vx machine get "$m" || true; vx machine logs "$m" 2>&1 | tail -120 || true
             vx machine exec "$m" -- tail -30 /var/log/prime.log 2>&1 || true
           done
           free -h; df -h /
