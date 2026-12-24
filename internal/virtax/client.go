@@ -21,6 +21,7 @@ import (
 	fspb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/fs"
 	insidepb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/inside"
 	cmachine "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/machine"
+	networkpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/network"
 	pointpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/point"
 	portpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/port"
 	machine "github.com/AryanMashalkar/vx-karpenter/internal/pb/machine"
@@ -58,6 +59,7 @@ type Client struct {
 	files    fspb.FsClient
 	inside   insidepb.InsideClient
 	ports    portpb.PortClient
+	networks networkpb.NetworkClient
 	cluster  string
 	poll     time.Duration
 }
@@ -98,6 +100,7 @@ func New(conn grpc.ClientConnInterface, cluster string) *Client {
 		files:    fspb.NewFsClient(conn),
 		inside:   insidepb.NewInsideClient(conn),
 		ports:    portpb.NewPortClient(conn),
+		networks: networkpb.NewNetworkClient(conn),
 		cluster:  cluster,
 		poll:     100 * time.Millisecond,
 	}

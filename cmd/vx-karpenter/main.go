@@ -14,6 +14,7 @@ import (
 
 	"github.com/AryanMashalkar/vx-karpenter/internal/clustername"
 	"github.com/AryanMashalkar/vx-karpenter/internal/jointoken"
+	"github.com/AryanMashalkar/vx-karpenter/internal/nodeclass"
 	"github.com/AryanMashalkar/vx-karpenter/internal/provider"
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
 )
@@ -27,5 +28,6 @@ func main() {
 	repair := lo.Must(health.NewRepairPolicyMatcher(ctx, decorated))
 	clusterState := state.NewCluster(op.Clock, op.GetClient(), decorated, state.WithRepairPolicyMatcher(repair))
 	op.WithControllers(ctx, controllers.NewControllers(ctx, op.Manager, op.Clock, op.GetClient(), op.EventRecorder,
-		decorated, bare, clusterState, op.InstanceTypeStore, op.PredictionStore)...).Start(ctx)
+		decorated, bare, clusterState, op.InstanceTypeStore, op.PredictionStore)...).
+		WithControllers(ctx, nodeclass.New(op.GetClient(), machines)).Start(ctx)
 }

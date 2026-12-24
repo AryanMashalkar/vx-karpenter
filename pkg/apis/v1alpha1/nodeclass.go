@@ -11,6 +11,12 @@ import (
 
 const Group = "karpenter.vx-karpenter.dev"
 
+// What a class must have to be Ready.
+const (
+	ConditionPointReady   = "PointReady"
+	ConditionNetworkReady = "NetworkReady"
+)
+
 type VirtaxNodeClassSpec struct {
 	// Point is the id of a point of a node that waits to join.
 	Point string `json:"point"`
@@ -36,7 +42,7 @@ type VirtaxNodeClassList struct {
 }
 
 func (in *VirtaxNodeClass) StatusConditions(opts ...status.ForOption) status.ConditionSet {
-	return status.NewReadyConditions().For(in, opts...)
+	return status.NewReadyConditions(ConditionPointReady, ConditionNetworkReady).For(in, opts...)
 }
 func (in *VirtaxNodeClass) GetConditions() []status.Condition  { return in.Status.Conditions }
 func (in *VirtaxNodeClass) SetConditions(c []status.Condition) { in.Status.Conditions = c }

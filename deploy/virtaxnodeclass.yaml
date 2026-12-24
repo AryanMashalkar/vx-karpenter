@@ -17,6 +17,9 @@ spec:
       storage: true
       subresources:
         status: {}
+      additionalPrinterColumns:
+        - {name: Ready, type: string, jsonPath: '.status.conditions[?(@.type=="Ready")].status'}
+        - {name: Point, type: string, jsonPath: .spec.point}
       schema:
         openAPIV3Schema:
           type: object
@@ -30,8 +33,6 @@ spec:
                 network: {type: string, description: The id of the network new nodes are on.}
             status:
               type: object
-              default:
-                conditions: [{type: Ready, status: "True", reason: Ready, message: "", lastTransitionTime: "2026-01-01T00:00:00Z"}]
               properties:
                 conditions:
                   type: array
