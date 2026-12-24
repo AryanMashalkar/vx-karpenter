@@ -2,6 +2,7 @@
 package pods
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,7 +34,8 @@ import (
 type Machines interface {
 	Run(context.Context, virtax.Workload) error
 	States(context.Context) ([]virtax.State, error)
-	Delete(ctx context.Context, name string) error
+	// Delete asks the machine to stop, giving it grace to do so, and removes it; no grace leaves that to virtax.
+	Delete(ctx context.Context, name string, grace time.Duration) error
 	// Owned gives every machine and boot disk there is for pods, by machine name, with the pod's uid.
 	Owned(context.Context) (map[string]string, error)
 	// Discard removes the machine without asking it to stop first.
@@ -128,11 +130,14 @@ func unsupported(pod *corev1.Pod) string {
 	}
 	for _, v := range pod.Spec.Volumes {
 		// The service account token every pod is given is left out.
-		if v.Projected == nil && v.PersistentVolumeClaim == nil {
+		if v.PersistentVolumeClaim == nil && !defaultToken(v) {
 			return "volume " + v.Name + ": only volume claims are supported"
 		}
 	}
 	if why := badProbe(pod.Spec.Containers[0]); why != "" {
+		return why
+	}
+	if why := badSecurity(pod); why != "" {
 		return why
 	}
 	mounted := map[string]bool{}
@@ -161,9 +166,13 @@ func workload(pod *corev1.Pod, network string) virtax.Workload {
 	if !memory.IsZero() {
 		bytes = max(uint64(memory.Value()), leastMemory)
 	}
-	env := map[string]string{}
+	env, vars := map[string]string{}, map[string]string{}
 	for _, e := range c.Env {
 		env[e.Name] = e.Value
+		// virtual-kubelet fills in what is taken from elsewhere before the pod gets here.
+		if e.ValueFrom == nil {
+			vars[e.Name] = e.Value
+		}
 	}
 	restart := virtax.Always
 	switch pod.Spec.RestartPolicy {
@@ -173,7 +182,7 @@ func workload(pod *corev1.Pod, network string) virtax.Workload {
 		restart = virtax.OnFailure
 	}
 	return virtax.Workload{
-		Name: MachineName(pod), Image: c.Image, Command: c.Command, Args: c.Args, Workdir: c.WorkingDir, Env: env,
+		Name: MachineName(pod), Image: c.Image, Command: expandAll(c.Command, vars), Args: expandAll(c.Args, vars), Workdir: c.WorkingDir, Env: env,
 		CPUs: uint32(max(1, (cpu.MilliValue()+999)/1000)), Memory: bytes, Restart: restart, Network: network,
 		Labels: map[string]string{namespaceLabel: pod.Namespace, podLabel: pod.Name, uidLabel: string(pod.UID)},
 	}
@@ -379,7 +388,7 @@ func (p *Provider) UpdatePod(ctx context.Context, pod *corev1.Pod) error {
 		return nil
 	}
 	p.halt(k, known.UID)
-	remove := p.remove(MachineName(known))
+	remove := p.remove(known)
 	// Nothing is told of the earlier pod: virtual-kubelet knows it by the name, which is now this one's.
 	err := remove(ctx)
 	p.forget(known)
@@ -418,13 +427,15 @@ func (p *Provider) forget(pod *corev1.Pod) {
 // DeletePod removes the pod's machine.
 func (p *Provider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
 	k := key(pod.Namespace, pod.Name)
+	// The pod as it is being deleted says how long it has; the one known here may not.
+	grace := graceOf(pod)
 	p.mu.Lock()
 	if known, ok := p.pods[k]; ok && known.UID == pod.UID {
 		pod = known
 	}
 	p.mu.Unlock()
 	p.halt(k, pod.UID)
-	if err := p.machines.Delete(ctx, MachineName(pod)); err != nil && !errors.Is(err, virtax.ErrNotFound) {
+	if err := p.machines.Delete(ctx, MachineName(pod), grace); err != nil && !errors.Is(err, virtax.ErrNotFound) {
 		return err
 	}
 	p.forget(pod)
@@ -477,7 +488,11 @@ func (p *Provider) Collect(ctx context.Context, node string, api func(context.Co
 		case pod == nil, mine == nil && finished(pod) && pod.Spec.NodeName == node,
 			leftover[name] && mine != nil && finished(mine):
 			// Asked to stop first: its volumes may hold what is not yet written.
-			if err = p.machines.Delete(ctx, name); err == nil || errors.Is(err, virtax.ErrNotFound) {
+			var grace time.Duration
+			if last := cmp.Or(mine, pod); last != nil {
+				grace = graceOf(last)
+			}
+			if err = p.machines.Delete(ctx, name, grace); err == nil || errors.Is(err, virtax.ErrNotFound) {
 				p.mu.Lock()
 				delete(p.leftover, name)
 				p.mu.Unlock()

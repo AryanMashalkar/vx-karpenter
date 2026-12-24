@@ -261,7 +261,7 @@ func (p *Provider) unhealthy(k string, made uint64, why string) {
 		defer cancel()
 		p.keepLogs(ctx, k, pod)
 		// Should this fail, Collect removes it.
-		if err := p.remove(name)(ctx); err != nil {
+		if err := p.remove(pod)(ctx); err != nil {
 			log.Printf("pod %s: %v", k, err)
 		}
 		return
@@ -281,7 +281,7 @@ func (p *Provider) unhealthy(k string, made uint64, why string) {
 	s, ctx := p.newStart(k, pod.UID)
 	p.mu.Unlock()
 	p.tell(pod)
-	go p.retry(ctx, s, k, pod, p.remove(name), wait)
+	go p.retry(ctx, s, k, pod, p.remove(pod), wait)
 }
 
 // keepLogs reads what the pod's program wrote, before its machine goes.
@@ -304,10 +304,11 @@ func (p *Provider) keepLogs(ctx context.Context, k string, pod *corev1.Pod) {
 	}
 }
 
-// remove gives what removes the machine of that name, asking it to stop first.
-func (p *Provider) remove(name string) func(context.Context) error {
+// remove gives what removes the pod's machine, asking it to stop first.
+func (p *Provider) remove(pod *corev1.Pod) func(context.Context) error {
+	name, grace := MachineName(pod), graceOf(pod)
 	return func(ctx context.Context) error {
-		if err := p.machines.Delete(ctx, name); err != nil && !errors.Is(err, virtax.ErrNotFound) {
+		if err := p.machines.Delete(ctx, name, grace); err != nil && !errors.Is(err, virtax.ErrNotFound) {
 			return err
 		}
 		return nil

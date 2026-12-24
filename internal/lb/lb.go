@@ -28,6 +28,7 @@ type Cloud interface {
 	Allow(ctx context.Context, id string, from []string) error
 	Point(ctx context.Context, id string, to virtax.Target) error
 	Release(ctx context.Context, id string) error
+	Claim(ctx context.Context, id, service string) error
 }
 
 // Controller keeps public ports in step with Services.
@@ -93,7 +94,8 @@ func (c *Controller) Sync(ctx context.Context) error {
 		}
 	}
 	for _, p := range held {
-		if !wanted[p.Service] {
+		// One without this cluster's UID may be another cluster's, unless a Service here has claimed it.
+		if p.Ours && !wanted[p.Service] {
 			if err := c.release(ctx, p.ID); err != nil {
 				failures = append(failures, err)
 			}
@@ -116,6 +118,12 @@ func (c *Controller) port(ctx context.Context, held []virtax.PublicPort, name st
 	if len(held) > 0 {
 		// The one on the Service's own port, if there is one, otherwise the oldest.
 		p = held[max(0, slices.IndexFunc(held, func(h virtax.PublicPort) bool { return h.Port == uint32(port.Port) }))]
+		// The name holds the Service's UID, so a port of that name is this cluster's.
+		if !p.Ours {
+			if err := c.Cloud.Claim(ctx, p.ID, name); err != nil {
+				return p, err
+			}
+		}
 		for _, extra := range held {
 			if extra.ID != p.ID {
 				if err := c.release(ctx, extra.ID); err != nil {

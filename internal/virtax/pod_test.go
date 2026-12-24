@@ -6,6 +6,7 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -57,6 +58,7 @@ type podMachines struct {
 	created *cmachine.CreateRequest
 	listed  []*cluster.Placed
 	forced  []bool
+	grace   uint64
 }
 
 func (m *podMachines) Create(_ context.Context, r *cmachine.CreateRequest) (*cluster.Placed, error) {
@@ -231,7 +233,7 @@ func TestAVolumeIsAnEmptyDiskMadeOnce(t *testing.T) {
 }
 
 func (m *podMachines) Stop(_ context.Context, r *cmachine.StopRequest) (*cluster.Wanted, error) {
-	m.forced = append(m.forced, r.GetForce())
+	m.forced, m.grace = append(m.forced, r.GetForce()), r.GetGrace()
 	return &cluster.Wanted{}, nil
 }
 func (m *podMachines) Remove(context.Context, *cmachine.RemoveRequest) (*cmachine.RemoveAnswer, error) {
@@ -241,11 +243,11 @@ func (m *podMachines) Remove(context.Context, *cmachine.RemoveRequest) (*cmachin
 
 func TestAPodIsAskedToStopSoThatItsDataIsWritten(t *testing.T) {
 	m := &podMachines{listed: []*cluster.Placed{{Id: "mch_1", Name: "p"}}}
-	if err := dialPods(t, &podDisks{}, m).Delete(context.Background(), "p"); err != nil {
+	if err := dialPods(t, &podDisks{}, m).Delete(context.Background(), "p", 45*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.forced) != 1 || m.forced[0] {
-		t.Fatalf("stops: %v", m.forced)
+	if len(m.forced) != 1 || m.forced[0] || m.grace != 45 {
+		t.Fatalf("stops: %v, grace %d", m.forced, m.grace)
 	}
 }
 

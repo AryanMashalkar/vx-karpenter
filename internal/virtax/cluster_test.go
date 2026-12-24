@@ -32,7 +32,7 @@ func TestAnotherClustersPodsAreNeverCollectedThoughItHasTheSameName(t *testing.T
 	}
 	d.existing = []*machine.Disk{{Id: "dsk_b", Name: "b-boot", Labels: theirs}}
 	m.listed = []*cluster.Placed{{Id: "mch_b", Name: "b", Labels: theirs}}
-	if err := c.Delete(ctx, "b"); !errors.Is(err, ErrNotFound) || len(m.forced) != 0 || len(d.removed) != 0 {
+	if err := c.Delete(ctx, "b", 0); !errors.Is(err, ErrNotFound) || len(m.forced) != 0 || len(d.removed) != 0 {
 		t.Fatal(err, m.forced, d.removed)
 	}
 }

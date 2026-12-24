@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -273,9 +274,10 @@ func (c *Client) Owned(ctx context.Context) (map[string]string, error) {
 	return out, nil
 }
 
-// Delete removes a pod's machine and disk. ErrNotFound once nothing is left.
-func (c *Client) Delete(ctx context.Context, name string) error {
-	return c.remove(ctx, PodOwner, name, false)
+// Delete removes a pod's machine and disk, asking the machine to stop first and giving it grace to do so, or
+// virtax's 10 seconds when that is 0. ErrNotFound once nothing is left.
+func (c *Client) Delete(ctx context.Context, name string, grace time.Duration) error {
+	return c.remove(ctx, PodOwner, name, false, grace)
 }
 
 // Logs reads what the machine's program has written.
@@ -390,5 +392,5 @@ func (c *Client) DeleteVolume(ctx context.Context, id string) error {
 
 // Discard removes a pod's machine and disk at once, for a program that has ended and synced.
 func (c *Client) Discard(ctx context.Context, name string) error {
-	return c.remove(ctx, PodOwner, name, true)
+	return c.remove(ctx, PodOwner, name, true, 0)
 }

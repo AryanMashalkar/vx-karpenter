@@ -28,6 +28,7 @@ type fake struct {
 	states    []virtax.State
 	deleted   []string
 	discarded []string
+	graces    []time.Duration // of each delete
 	exit      *int32
 	logs      string
 
@@ -98,14 +99,14 @@ func (f *fake) States(context.Context) ([]virtax.State, error) {
 	}
 	return f.states, nil
 }
-func (f *fake) Delete(_ context.Context, n string) error {
+func (f *fake) Delete(_ context.Context, n string, grace time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.deleteFail > 0 {
 		f.deleteFail--
 		return errors.New("virtax cannot be reached")
 	}
-	f.deleted = append(f.deleted, n)
+	f.deleted, f.graces = append(f.deleted, n), append(f.graces, grace)
 	return nil
 }
 func (f *fake) Logs(context.Context, string, bool, int) (io.ReadCloser, error) {

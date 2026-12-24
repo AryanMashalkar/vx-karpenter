@@ -95,7 +95,7 @@ func (c *Client) Stop(ctx context.Context, id string) error {
 
 // DiscardTemplate removes a template's machine and disk, whatever of them there is.
 func (c *Client) DiscardTemplate(ctx context.Context, name string) error {
-	if err := c.remove(ctx, PointOwner, name, true); !errors.Is(err, ErrNotFound) {
+	if err := c.remove(ctx, PointOwner, name, true, 0); !errors.Is(err, ErrNotFound) {
 		return err
 	}
 	return nil

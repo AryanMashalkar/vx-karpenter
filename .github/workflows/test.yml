@@ -1,0 +1,20 @@
+# Formatting, vet and the unit tests with the race detector.
+name: test
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          [ -z "$unformatted" ] || { echo "not formatted: $unformatted"; exit 1; }
+      - run: go vet ./...
+      - run: go test -race ./...

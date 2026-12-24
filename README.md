@@ -136,7 +136,7 @@ full name resolve.
 
 Unit tests: `go test ./internal/... ./cmd/...`.
 
-On virtax, on GitHub-hosted runners, each with a one-server virtax cluster, 24 and 25 December 2026, these ran and
+On virtax, on GitHub-hosted runners, each with a one-server virtax cluster, on 24 December 2026 (UTC), these ran and
 passed:
 
 | Script (workflow) | What it showed |
@@ -146,8 +146,9 @@ passed:
 | `e2e/install.sh` (install) | `vx-kubelet` installed from `deploy/`: logs, exec, a volume claim, a LoadBalancer, and Services called by name from a pod machine |
 
 `e2e/pods.sh` (pods as machines: job exit codes, a LoadBalancer, a volume read by a second pod, machines and disks
-removed) passed too. All four last passed together on 24 December 2026 (UTC), with probes, restart recovery and the
-template's wipe in them.
+removed) passed too. All four last passed together on that day, with probes, restart recovery and the template's wipe
+in them. Changes made since then to what a pod may ask for, to `$(VAR)` in commands, to the grace a deleted pod has and
+to the labels of public ports have unit tests only.
 
 ### Numbers
 
@@ -177,8 +178,8 @@ With everything installed in the cluster, from [`results/`](results/), one run e
 Both parts:
 
 - x86-64 and k3s only; run on a one-server virtax cluster only.
-- Two clusters on one virtax account should not be given the same `CLUSTER_NAME`. Pod machines and boot disks are still
-  told apart by the `kube-system` UID, but public ports are not: each cluster would give back the other's.
+- Two clusters on one virtax account should not be given the same `CLUSTER_NAME`. Pod machines, boot disks and public
+  ports are still told apart by the `kube-system` UID; nodes' machines and volume disks are not.
 - The programs hold a virtax API key. Machines are given unrestricted egress.
 
 Autoscaler:
@@ -193,8 +194,18 @@ Autoscaler:
 
 Pods as machines:
 
-- One container a pod; no init containers, `startupProbe` or gRPC probes. The only volumes are claims: ReadWriteOnce, whole, writable,
-  mounted in pod machines only; no snapshots or resizing.
+- One container a pod; no init containers, `startupProbe` or gRPC probes. The only volumes are claims: ReadWriteOnce,
+  whole, writable, mounted in pod machines only; no snapshots or resizing. Secret, ConfigMap, `emptyDir` and projected
+  volumes are refused. The one exception is the service account volume Kubernetes adds by itself, which is left out: a
+  pod machine has **no token for the API server**.
+- Refused, as ignoring them would change how the pod runs: `runAsUser`, `runAsGroup`, `runAsNonRoot: true`, `fsGroup`,
+  `supplementalGroups`, `sysctls`, `seLinuxOptions`, `readOnlyRootFilesystem: true`, `privileged: true`,
+  `allowPrivilegeEscalation: false`, `capabilities`, `procMount`, `Localhost` seccomp and AppArmor profiles, and
+  `postStart`, `preStop` and `stopSignal`. Charts that harden their pods set several of these. The `RuntimeDefault`
+  seccomp and AppArmor profiles are accepted and not applied.
+- A deleted pod's machine is asked to stop and has `terminationGracePeriodSeconds` (or the deletion's own grace, at
+  least 1 second) before virtax ends it. `vx-kubelet` waits meanwhile, so many slow deletions delay others. A machine
+  whose pod is no longer known gets virtax's 10 seconds.
 - `kubectl attach`, `kubectl port-forward` and pod metrics are not built.
 - virtax does not report how a machine's program ended, so a job's command is run by `/bin/sh`, which keeps the exit
   code (and hands SIGTERM on). A job that gives no command, or whose image has no shell, is reported Failed
@@ -218,6 +229,12 @@ Pods as machines:
   behind must be removed by hand (`vx machine list`, `vx disk list`: label `vx-kubelet`, no `cluster-uid`).
 - Probes used to be ignored. Now a failing readiness probe takes a pod out of its Services, a failing liveness probe
   replaces its machine, and a pod with a `startupProbe` or gRPC probe is refused. Check pods' probes before upgrading.
+- Public ports now carry `cluster-uid`. One made before gets it when its Service is next looked at. One whose Service
+  was deleted before that is no longer given back: find it with `vx port list` and release it by hand. An older
+  `vx-kubelet` of the same `CLUSTER_NAME` does not look at the label, and still releases other clusters' ports.
+- Pods with Secret or ConfigMap projections, or with the `securityContext` and lifecycle settings above, used to run
+  without them and are now refused when their machine is to be made.
+- A deleted pod used to have 10 seconds to stop. It now has its grace period, 30 seconds unless it says otherwise.
 - Points made before may hold data of pods that ran on the template. Make new ones, point the node classes at them (the
   nodes are replaced), and remove the old points.
 

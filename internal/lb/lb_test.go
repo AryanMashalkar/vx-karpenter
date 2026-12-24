@@ -31,7 +31,7 @@ func (c *cloud) Allocate(_ context.Context, _, service string, port uint32, to v
 		return virtax.PublicPort{}, fmt.Errorf("port %d is not of the range", port)
 	}
 	c.next++
-	p := virtax.PublicPort{ID: fmt.Sprint("prt_", c.next), Address: "203.0.113.5", Port: port, To: to, Service: service, From: from}
+	p := virtax.PublicPort{Ours: true, ID: fmt.Sprint("prt_", c.next), Address: "203.0.113.5", Port: port, To: to, Service: service, From: from}
 	c.ports = append(c.ports, p)
 	if c.lost > 0 {
 		c.lost--
@@ -200,4 +200,38 @@ func TestAPortAllocatedWithoutAnAnswerIsNotKeptTwice(t *testing.T) {
 	if in := address(t, k); len(in) != 1 || in[0].Ports[0].Port != 80 {
 		t.Fatalf("%+v", in)
 	}
+}
+
+// A port made before ports carried the cluster's UID may be another cluster's of the same name.
+func TestAPortWithoutTheClustersUIDIsReleasedOnlyOnceItIsKnownToBeOurs(t *testing.T) {
+	c, v, k := setup()
+	ctx := context.Background()
+	v.ports = []virtax.PublicPort{
+		{ID: "prt_other", Port: 90, Service: "u9-90"},
+		{ID: "prt_mine", Port: 80, Service: "u1-80", Address: "203.0.113.5", To: virtax.Target{Machine: "mch_a", Port: 31000}},
+	}
+	if err := c.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.ports) != 2 || v.ports[0].Ours || !v.ports[1].Ours {
+		t.Fatalf("%+v", v.ports)
+	}
+	if err := k.CoreV1().Services("default").Delete(ctx, "web", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.ports) != 1 || v.ports[0].ID != "prt_other" {
+		t.Fatalf("%+v", v.ports)
+	}
+}
+
+func (c *cloud) Claim(_ context.Context, id, _ string) error {
+	for i := range c.ports {
+		if c.ports[i].ID == id {
+			c.ports[i].Ours = true
+		}
+	}
+	return nil
 }
