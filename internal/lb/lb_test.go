@@ -2,7 +2,9 @@ package lb
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -17,20 +19,33 @@ type cloud struct {
 	ports    []virtax.PublicPort
 	next     int
 	only     func(uint32) bool // the ports the range gives out; all when nil
+	lost     int               // how many allocations are made and then answer with an error
 }
 
 func (c *cloud) MachinesByAddress(context.Context, string) (map[string]string, error) {
 	return c.machines, nil
 }
 func (c *cloud) Ports(context.Context) ([]virtax.PublicPort, error) { return c.ports, nil }
-func (c *cloud) Allocate(_ context.Context, _, service string, port uint32, to virtax.Target) (virtax.PublicPort, error) {
+func (c *cloud) Allocate(_ context.Context, _, service string, port uint32, to virtax.Target, from []string) (virtax.PublicPort, error) {
 	if c.only != nil && !c.only(port) {
 		return virtax.PublicPort{}, fmt.Errorf("port %d is not of the range", port)
 	}
 	c.next++
-	p := virtax.PublicPort{ID: fmt.Sprint("prt_", c.next), Address: "203.0.113.5", Port: port, To: to, Service: service}
+	p := virtax.PublicPort{ID: fmt.Sprint("prt_", c.next), Address: "203.0.113.5", Port: port, To: to, Service: service, From: from}
 	c.ports = append(c.ports, p)
+	if c.lost > 0 {
+		c.lost--
+		return virtax.PublicPort{}, errors.New("the answer was lost")
+	}
 	return p, nil
+}
+func (c *cloud) Allow(_ context.Context, id string, from []string) error {
+	for i := range c.ports {
+		if c.ports[i].ID == id {
+			c.ports[i].From = from
+		}
+	}
+	return nil
 }
 func (c *cloud) Point(_ context.Context, id string, to virtax.Target) error {
 	for i := range c.ports {
@@ -134,5 +149,55 @@ func TestThePortIsGivenBackWithTheService(t *testing.T) {
 	}
 	if len(v.ports) != 0 {
 		t.Fatalf("still held: %+v", v.ports)
+	}
+}
+
+func TestAServiceOfAnotherClassIsLeftAlone(t *testing.T) {
+	ctx := context.Background()
+	for class, want := range map[string]int{"example.com/other": 0, Class: 1} {
+		c, v, k := setup()
+		s := service()
+		s.Spec.LoadBalancerClass = &class
+		k.CoreV1().Services("default").Update(ctx, s, metav1.UpdateOptions{})
+		if err := c.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(v.ports) != want || len(address(t, k)) != want {
+			t.Fatalf("%s: %+v", class, v.ports)
+		}
+	}
+}
+
+func TestOnlyTheServicesSourceRangesAreLetIn(t *testing.T) {
+	ctx := context.Background()
+	c, v, k := setup()
+	for _, ranges := range [][]string{{"203.0.113.0/24"}, {"198.51.100.0/24", "203.0.113.0/24"}, nil} {
+		s := service()
+		s.Spec.LoadBalancerSourceRanges = ranges
+		k.CoreV1().Services("default").Update(ctx, s, metav1.UpdateOptions{})
+		if err := c.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(v.ports) != 1 || !slices.Equal(v.ports[0].From, ranges) {
+			t.Fatalf("want %v: %+v", ranges, v.ports)
+		}
+	}
+}
+
+func TestAPortAllocatedWithoutAnAnswerIsNotKeptTwice(t *testing.T) {
+	ctx := context.Background()
+	c, v, k := setup()
+	v.lost = 1
+	for range 3 {
+		if err := c.Sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The one on the Service's own port stays.
+	if len(v.ports) != 1 || v.ports[0].Port != 80 {
+		t.Fatalf("%+v", v.ports)
+	}
+	if in := address(t, k); len(in) != 1 || in[0].Ports[0].Port != 80 {
+		t.Fatalf("%+v", in)
 	}
 }

@@ -27,6 +27,7 @@ type PublicPort struct {
 	Port    uint32
 	To      Target
 	Service string
+	From    []string // the address blocks let in; everyone when empty
 }
 
 // MachinesByAddress gives the running machines of the network by their address on it.
@@ -51,7 +52,7 @@ func (c *Client) MachinesByAddress(ctx context.Context, network string) (map[str
 }
 
 func publicPort(p *cluster.PublicPort) PublicPort {
-	return PublicPort{ID: p.GetId(), Address: p.GetAddress(), Port: p.GetPort(), Service: p.GetLabels()["service"],
+	return PublicPort{ID: p.GetId(), Address: p.GetAddress(), Port: p.GetPort(), Service: p.GetLabels()["service"], From: p.GetFrom(),
 		To: Target{Machine: p.GetTo().GetMachine(), Port: p.GetTo().GetPort()}}
 }
 
@@ -72,12 +73,13 @@ func target(to Target) *cluster.Target {
 	return &cluster.Target{Machine: to.Machine, Net: "eth0", Port: to.Port}
 }
 
-// Allocate takes a TCP port of the range, open to everyone, for the Service.
-func (c *Client) Allocate(ctx context.Context, rangeName, service string, port uint32, to Target) (PublicPort, error) {
+// Allocate takes a TCP port of the range for the Service, open to the address blocks of from, or to everyone.
+func (c *Client) Allocate(ctx context.Context, rangeName, service string, port uint32, to Target, from []string) (PublicPort, error) {
 	p, err := c.ports.Allocate(ctx, &portpb.AllocateRequest{
 		Range: rangeName, Protocol: cluster.Protocol_PROTOCOL_TCP,
 		Port:      &machine.PortOrRange{PortOrRange: &machine.PortOrRange_Port{Port: port}},
 		To:        target(to),
+		From:      &machine.AddressBlocks{Blocks: from},
 		Described: &machine.Described{Labels: &machine.Labels{Labels: map[string]string{PortOwner: c.cluster, "service": service}}},
 	})
 	if err != nil {
@@ -89,6 +91,12 @@ func (c *Client) Allocate(ctx context.Context, rangeName, service string, port u
 // Point sends what arrives at the public port somewhere else.
 func (c *Client) Point(ctx context.Context, id string, to Target) error {
 	_, err := c.ports.Point(ctx, &portpb.PointRequest{Port: id, To: target(to)})
+	return err
+}
+
+// Allow lets in only callers of the address blocks, or everyone when there are none.
+func (c *Client) Allow(ctx context.Context, id string, from []string) error {
+	_, err := c.ports.Allow(ctx, &portpb.AllowRequest{Port: id, From: &machine.AddressBlocks{Blocks: from}})
 	return err
 }
 

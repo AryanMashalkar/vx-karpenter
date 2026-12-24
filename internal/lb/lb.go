@@ -17,11 +17,15 @@ import (
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
 )
 
+// Class is the loadBalancerClass of Services this controller handles, besides those that name no class.
+const Class = "vx-karpenter.dev/virtax"
+
 // Cloud is what the controller needs of virtax.
 type Cloud interface {
 	MachinesByAddress(ctx context.Context, network string) (map[string]string, error)
 	Ports(context.Context) ([]virtax.PublicPort, error)
-	Allocate(ctx context.Context, rangeName, service string, port uint32, to virtax.Target) (virtax.PublicPort, error)
+	Allocate(ctx context.Context, rangeName, service string, port uint32, to virtax.Target, from []string) (virtax.PublicPort, error)
+	Allow(ctx context.Context, id string, from []string) error
 	Point(ctx context.Context, id string, to virtax.Target) error
 	Release(ctx context.Context, id string) error
 }
@@ -44,9 +48,10 @@ func (c *Controller) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	byService := map[string]virtax.PublicPort{}
+	// More than one is held for a name when an allocation was made and its answer lost.
+	byService := map[string][]virtax.PublicPort{}
 	for _, p := range held {
-		byService[p.Service] = p
+		byService[p.Service] = append(byService[p.Service], p)
 	}
 	services, err := c.Client.CoreV1().Services("").List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -55,8 +60,12 @@ func (c *Controller) Sync(ctx context.Context) error {
 	var failures []error
 	wanted := map[string]bool{}
 	for _, s := range services.Items {
-		if s.Spec.Type != corev1.ServiceTypeLoadBalancer {
+		if s.Spec.Type != corev1.ServiceTypeLoadBalancer || (s.Spec.LoadBalancerClass != nil && *s.Spec.LoadBalancerClass != Class) {
 			continue
+		}
+		var from []string
+		for _, r := range s.Spec.LoadBalancerSourceRanges {
+			from = append(from, strings.TrimSpace(r))
 		}
 		var ingress []corev1.LoadBalancerIngress
 		for _, port := range s.Spec.Ports {
@@ -65,7 +74,7 @@ func (c *Controller) Sync(ctx context.Context) error {
 			}
 			name := fmt.Sprintf("%s-%d", s.UID, port.Port)
 			wanted[name] = true
-			p, err := c.port(ctx, byService, name, port, machines)
+			p, err := c.port(ctx, byService[name], name, port, from, machines)
 			if err != nil {
 				failures = append(failures, fmt.Errorf("service %s/%s: %w", s.Namespace, s.Name, err))
 				continue
@@ -85,7 +94,7 @@ func (c *Controller) Sync(ctx context.Context) error {
 	}
 	for _, p := range held {
 		if !wanted[p.Service] {
-			if err := c.Cloud.Release(ctx, p.ID); err != nil && !errors.Is(err, virtax.ErrNotFound) {
+			if err := c.release(ctx, p.ID); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -93,19 +102,43 @@ func (c *Controller) Sync(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-// port makes the Service port's public port send to a node, keeping the node it has while that one serves.
-func (c *Controller) port(ctx context.Context, held map[string]virtax.PublicPort, name string, port corev1.ServicePort, machines []string) (virtax.PublicPort, error) {
-	p, have := held[name]
+func (c *Controller) release(ctx context.Context, id string) error {
+	if err := c.Cloud.Release(ctx, id); err != nil && !errors.Is(err, virtax.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// port makes the Service port's public port send to a node, keeping the node it has while that one serves, and
+// gives back any port held twice.
+func (c *Controller) port(ctx context.Context, held []virtax.PublicPort, name string, port corev1.ServicePort, from, machines []string) (virtax.PublicPort, error) {
+	var p virtax.PublicPort
+	if len(held) > 0 {
+		// The one on the Service's own port, if there is one, otherwise the oldest.
+		p = held[max(0, slices.IndexFunc(held, func(h virtax.PublicPort) bool { return h.Port == uint32(port.Port) }))]
+		for _, extra := range held {
+			if extra.ID != p.ID {
+				if err := c.release(ctx, extra.ID); err != nil {
+					return p, err
+				}
+			}
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(p.From)), slices.Sorted(slices.Values(from))) {
+			if err := c.Cloud.Allow(ctx, p.ID, from); err != nil {
+				return p, err
+			}
+		}
+	}
 	if len(machines) == 0 {
 		return p, nil
 	}
 	to := virtax.Target{Machine: machines[0], Port: uint32(port.NodePort)}
-	if !have {
+	if len(held) == 0 {
 		// The Service's own port when the range gives it out and it is free, otherwise the NodePort's number.
-		if p, err := c.Cloud.Allocate(ctx, c.Range, name, uint32(port.Port), to); err == nil {
+		if p, err := c.Cloud.Allocate(ctx, c.Range, name, uint32(port.Port), to, from); err == nil {
 			return p, nil
 		}
-		return c.Cloud.Allocate(ctx, c.Range, name, uint32(port.NodePort), to)
+		return c.Cloud.Allocate(ctx, c.Range, name, uint32(port.NodePort), to, from)
 	}
 	if p.To.Port == to.Port && slices.Contains(machines, p.To.Machine) {
 		return p, nil
