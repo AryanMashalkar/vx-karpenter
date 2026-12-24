@@ -36,7 +36,7 @@ drop() { vx machine stop "$1" --force --wait >/dev/null && vx machine remove "$1
 start() { # name disk mode
   local id
   id=$(vx machine create "$2" --name "$1" --cpus 2 --memory "${MEM:-1G}" --net "eth0=$NET" --json \
-    --command /bin/sh --command -c -- 'while [ ! -f /vxk-go ]; do sleep 0.1; done; /bin/sh /vxk-node.sh "$@"; echo "node.sh ended with $?"; sleep 3600' vxk "$3" vxk-server "$TOKEN" | jq -r .id)
+    --command /bin/sh --command -c -- 'while [ ! -f /vxk-go ]; do sleep 0.1; done; /bin/sh /vxk-node.sh "$@"; echo "node.sh ended with $?"; sleep 3600' vxk "$3" "${SRV:-vxk-server}" "$TOKEN" | jq -r .id)
   timeout 180 vx machine wait "$id" running >/dev/null
   vx machine fs write "$id" /vxk-node.sh --input ./node.sh >/dev/null
   vx machine exec "$id" -- touch /vxk-go
@@ -56,6 +56,9 @@ until_ok 300 k get node vxk-server
 until_ok 300 node_ready vxk-server
 until_ok 120 k get serviceaccount default
 say "server ready"
+# Join by address: whether a machine's name resolves from another machine is not something to rely on here.
+SRV=$(k get node vxk-server -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}')
+say "server address: $SRV"
 pod_on vxk-server anchor
 until_ok 180 pod_running anchor
 ANCHOR_IP=$(k get pod anchor -o 'jsonpath={.status.podIP}')
