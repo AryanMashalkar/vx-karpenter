@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -55,6 +56,41 @@ func (f fakeMachines) Deliver(_ context.Context, name, path string, content []by
 type fakeTokens struct{}
 
 func (fakeTokens) Mint(context.Context) (string, error) { return "secret-token", nil }
+
+// Machines that fail part way, after something has been made.
+type failing struct {
+	fakeMachines
+	launch, deliver error
+}
+
+func (f failing) Launch(ctx context.Context, name, point, network string, labels map[string]string) (virtax.Machine, error) {
+	m, _ := f.fakeMachines.Launch(ctx, name, point, network, labels)
+	return m, f.launch
+}
+func (f failing) Deliver(context.Context, string, string, []byte) error { return f.deliver }
+
+type noTokens struct{}
+
+func (noTokens) Mint(context.Context) (string, error) { return "", errors.New("no API server") }
+
+func TestANodeThatCannotBeFinishedLeavesNoMachine(t *testing.T) {
+	class := &v1alpha1.VirtaxNodeClass{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: v1alpha1.VirtaxNodeClassSpec{Point: "pnt_1", Network: "net_1"}}
+	kube := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(class).Build()
+	claim := &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: "default-abc"}, Spec: v1.NodeClaimSpec{NodeClassRef: &v1.NodeClassReference{Name: "default"}}}
+	broken := errors.New("broken")
+	for name, c := range map[string]struct {
+		machines failing
+		tokens   Tokens
+	}{
+		"create":  {failing{fakeMachines: fakeMachines{}, launch: broken}, fakeTokens{}},
+		"mint":    {failing{fakeMachines: fakeMachines{}}, noTokens{}},
+		"deliver": {failing{fakeMachines: fakeMachines{}, deliver: broken}, fakeTokens{}},
+	} {
+		if _, err := New(kube, c.machines, c.tokens).Create(context.Background(), claim); err == nil || len(c.machines.fakeMachines) != 0 {
+			t.Errorf("%s: err %v, left %v", name, err, c.machines.fakeMachines)
+		}
+	}
+}
 
 func TestANodeClaimsLife(t *testing.T) {
 	ctx := context.Background()

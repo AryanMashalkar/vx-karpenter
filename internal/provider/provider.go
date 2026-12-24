@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
@@ -131,6 +132,7 @@ func (p *Provider) Create(ctx context.Context, claim *v1.NodeClaim) (*v1.NodeCla
 		virtax.NodePool: claim.Labels[v1.NodePoolLabelKey], virtax.NodeClass: class.Name,
 	})
 	if err != nil {
+		p.abandon(ctx, claim.Name)
 		return nil, cloudprovider.NewCreateError(err, "LaunchFailed", "virtax could not make the machine")
 	}
 	// The point holds no token: the new node is given its own once it runs.
@@ -139,6 +141,7 @@ func (p *Provider) Create(ctx context.Context, claim *v1.NodeClaim) (*v1.NodeCla
 		err = p.machines.Deliver(ctx, m.Name, TokenPath, []byte(token))
 	}
 	if err != nil {
+		p.abandon(ctx, claim.Name)
 		return nil, cloudprovider.NewCreateError(err, "JoinFailed", "the new node was not given its join token")
 	}
 	it := instanceType(shape)
@@ -149,6 +152,16 @@ func (p *Provider) Create(ctx context.Context, claim *v1.NodeClaim) (*v1.NodeCla
 	out.Status.Capacity = it.Capacity
 	out.Status.Allocatable = it.Allocatable()
 	return out, nil
+}
+
+// abandon removes what was made for a node that will not be one: a claim deleted before it was launched names no
+// machine, so nothing would remove it later. It still runs when ctx is what failed.
+func (p *Provider) abandon(ctx context.Context, name string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if err := p.machines.Terminate(ctx, name); err != nil && !errors.Is(err, virtax.ErrNotFound) {
+		log.FromContext(ctx).Error(err, "a machine may be left", "machine", name)
+	}
 }
 
 func toClaim(m virtax.Machine) *v1.NodeClaim {
