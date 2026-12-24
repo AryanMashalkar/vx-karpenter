@@ -19,6 +19,12 @@ jobs:
         run: |
           uname -r; nproc; free -h; df -h /
           ls -l /dev/kvm
+      - name: Free disk space
+        # A virtax worker holds back machines' disk writes while its disk has under 20 GiB free.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/share/swift /usr/local/share/powershell
+          sudo docker system prune -af >/dev/null
+          df -h /
       - name: Let the installer reach this host over SSH
         run: |
           sudo apt-get update -qq
@@ -49,7 +55,7 @@ jobs:
           grep " $BIN\$" SHA256SUMS | sha256sum -c
           install -m 755 "$BIN" virtax-install
           ./virtax-install init --example single-node
-          sed -i "s/ubuntu@192\.0\.2\.10/$USER@$IP/; s/192\.0\.2\.10/$IP/g; s/^outside = .*/outside = \"$CARD\"/; s/\"64GiB\"/\"40GiB\"/" cluster.toml
+          sed -i "s/ubuntu@192\.0\.2\.10/$USER@$IP/; s/192\.0\.2\.10/$IP/g; s/^outside = .*/outside = \"$CARD\"/; s/\"64GiB\"/\"30GiB\"/" cluster.toml
           ./virtax-install up cluster.toml
           curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -61,7 +67,7 @@ jobs:
           export VIRTAX_API_KEY
           vx node list
           bash killtest/probe.sh
-          #bash killtest/killtest.sh
+          bash killtest/killtest.sh
       - name: What went wrong
         if: failure()
         run: |
