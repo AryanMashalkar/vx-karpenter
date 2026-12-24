@@ -146,11 +146,8 @@ passed:
 | `e2e/install.sh` (install) | `vx-kubelet` installed from `deploy/`: logs, exec, a volume claim, a LoadBalancer, and Services called by name from a pod machine |
 
 `e2e/pods.sh` (pods as machines: job exit codes, a LoadBalancer, a volume read by a second pod, machines and disks
-removed) ran on 24 December.
-
-**Changed since those runs, and so far only unit-tested:** the `cluster-uid` label, the template's taint and wipe,
-probes, taking up pods after a restart, the minute before `MachineLost`, and the checks of probes and of a
-`vx-kubelet` restart in `e2e/install.sh`.
+removed) passed too. All four last passed together on 24 December 2026 (UTC), with probes, restart recovery and the
+template's wipe in them.
 
 ### Numbers
 
@@ -167,12 +164,13 @@ booted and 8.5 to 9.8 s restored. So a point does not make a node Ready sooner t
 difference is in the first pod. Why the booted node took so long from Ready to a running pod was not found. That run's
 output is not committed.
 
-Also not committed, printed by the scripts in earlier runs of 24 December (they write `e2e/*results.txt`, with the
-timings of each step):
+With everything installed in the cluster, from [`results/`](results/), one run each on 24 December:
 
-- `e2e/e2e.sh`, 5 rounds: 2 pending pods to 2 Running on 2 new nodes, median 14.5 s (13.6 to 15.7 s), with the
-  autoscaler outside the cluster.
-- `e2e/install.sh`: a pod machine called a Service by name 0.32 s after it was Running.
+- Autoscaler, 5 rounds: 2 pending pods to 2 Running on 2 new nodes, median 15.2 s (14.5 to 20.3 s). `vx-karpenter
+  point` made the point in 35 s.
+- Pods as machines: a Service called by name 1.9 s after the pod was Running; Ready 0.6 s after a readiness probe
+  could pass; a machine failing its liveness probe made anew after 6.9 s; `vx-kubelet` restarted with a running pod
+  staying Ready.
 
 ## Limits
 

@@ -1,0 +1,15 @@
+# Printed by e2e/e2e.sh, GitHub Actions run 51666824672, 24 December 2026 UTC (one-server virtax cluster on the runner)
+point made by vx-karpenter point in 35.45 s: pnt_b1ea72b90bc0beb4dace
+node class Ready: its point and network are there
+a node class that names no point is not Ready
+round 1: 2 pending pods to 2 Running on new nodes: 20.28 s
+round 1: empty nodes and their machines removed: 70.70 s
+round 2: 2 pending pods to 2 Running on new nodes: 19.02 s
+round 2: empty nodes and their machines removed: 71.24 s
+round 3: 2 pending pods to 2 Running on new nodes: 14.89 s
+round 3: empty nodes and their machines removed: 75.15 s
+round 4: 2 pending pods to 2 Running on new nodes: 14.49 s
+round 4: empty nodes and their machines removed: 75.98 s
+round 5: 2 pending pods to 2 Running on new nodes: 15.21 s
+round 5: empty nodes and their machines removed: 74.93 s
+scale-up over 5 rounds: median 15.21 s, fastest 14.49 s, slowest 20.28 s

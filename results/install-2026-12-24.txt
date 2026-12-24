@@ -1,0 +1,13 @@
+# Printed by e2e/install.sh, GitHub Actions run 51666824728, 24 December 2026 UTC (one-server virtax cluster on the runner)
+installed inside the cluster, virtual node ready after 2.38 s
+kubectl logs shows the pod's output
+kubectl exec runs commands, takes input and returns the exit code
+a finished job keeps its logs
+a pod machine calls a Service by name, 1.87 s after it was Running
+by full name too, and a Service whose pod is a machine
+readiness probe: Ready 0.61 s after the page was there, not before
+liveness probe: machine made anew 6.93 s after it was sick
+vx-kubelet restarted after 1.41 s
+a running pod stayed Running and Ready through the restart, in the same machine; logs and exec work
+a volume claim is made by the provisioner in the cluster, and mounted
+LoadBalancer: http://10.1.0.121:8080 answers
