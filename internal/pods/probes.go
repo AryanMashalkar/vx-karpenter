@@ -164,6 +164,12 @@ func (p *Provider) probe(k string, made uint64, probe *corev1.Probe, liveness bo
 		if pod == nil {
 			return
 		}
+		// A hibernated machine answers nothing, and a probe must not count as that. Readiness stays as it was.
+		if p.napping(pod.UID) {
+			successes, failures = 0, 0
+			time.Sleep(min(period, p.second))
+			continue
+		}
 		var running *corev1.ContainerStateRunning
 		if len(pod.Status.ContainerStatuses) > 0 {
 			running = pod.Status.ContainerStatuses[0].State.Running
@@ -174,6 +180,10 @@ func (p *Provider) probe(k string, made uint64, probe *corev1.Probe, liveness bo
 			continue
 		}
 		err := p.check(context.Background(), pod, probe)
+		// It may have gone to sleep while it was asked.
+		if err != nil && p.napping(pod.UID) {
+			continue
+		}
 		if err == nil {
 			successes, failures = successes+1, 0
 		} else {
@@ -279,6 +289,8 @@ func (p *Provider) unhealthy(k string, made uint64, why string) {
 	}
 	p.pods[k] = pod.DeepCopy()
 	delete(p.missing, pod.UID)
+	delete(p.naps, pod.UID)
+	delete(p.seen, pod.UID)
 	s, ctx := p.newStart(k, pod.UID)
 	p.mu.Unlock()
 	p.tell(pod)

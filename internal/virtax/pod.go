@@ -93,6 +93,8 @@ type State struct {
 	// Ours is set for a machine labelled with this cluster's UID.
 	Ours    bool
 	Running bool
+	// Asleep says the machine is hibernated, or is to be.
+	Asleep bool
 	// Ended is set once the program in the machine has ended and the machine has stopped.
 	Ended    bool
 	ExitCode int32
@@ -238,7 +240,8 @@ func (c *Client) States(ctx context.Context) ([]State, error) {
 		if c.foreign(p.GetLabels()) {
 			continue
 		}
-		s := State{Name: p.GetName(), Labels: p.GetLabels(), Ours: p.GetLabels()[ClusterUID] == c.ClusterUID, Waiting: p.GetWaiting(), Running: p.GetPhase() == machine.Phase_PHASE_RUNNING}
+		s := State{Name: p.GetName(), Labels: p.GetLabels(), Ours: p.GetLabels()[ClusterUID] == c.ClusterUID, Waiting: p.GetWaiting(), Running: p.GetPhase() == machine.Phase_PHASE_RUNNING,
+			Asleep: p.GetWanted() == machine.Phase_PHASE_HIBERNATED || (p.GetPhase() == machine.Phase_PHASE_HIBERNATED && p.GetWanted() != machine.Phase_PHASE_STOPPED)}
 		if !s.Running {
 			switch e := p.GetEnded().(type) {
 			case *cluster.Placed_Code:

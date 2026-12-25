@@ -14,9 +14,9 @@ func (p *Provider) Recover(ctx context.Context, node string, pods []corev1.Pod) 
 	if err != nil {
 		return err
 	}
-	there := map[string]bool{}
+	there, hibernated := map[string]bool{}, map[string]bool{}
 	for _, s := range states {
-		there[s.Name] = true
+		there[s.Name], hibernated[s.Name] = true, s.Asleep
 	}
 	for i := range pods {
 		pod := pods[i].DeepCopy()
@@ -37,6 +37,9 @@ func (p *Provider) Recover(ctx context.Context, node string, pods []corev1.Pod) 
 		k := key(pod.Namespace, pod.Name)
 		p.mu.Lock()
 		p.pods[k] = pod.DeepCopy()
+		if hibernated[name] && !finished(pod) && p.Sleeping != nil && sleepAfter(pod) > 0 {
+			p.naps[pod.UID] = asleep
+		}
 		if finished(pod) && there[name] {
 			p.leftover[name] = true
 		}

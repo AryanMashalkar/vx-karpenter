@@ -83,6 +83,9 @@ func main() {
 		Original: func(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
 			return client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
 		}}
+	// Idle pods annotated to sleep are hibernated, and woken by what is sent to them.
+	provider.Sleeping = &pods.Sleeping{Machines: machines, Event: provider.Forking.Event}
+	go watch(ctx, client, env("POD_NAMESPACE", "vx-system"), mesh.Token(os.Getenv("VIRTAX_API_KEY")), provider)
 	// Pod machines have no kube-proxy: an agent put in each reaches Services through the relay on a real node.
 	if program, err := os.ReadFile(env("MESH_BINARY", "/vx-mesh")); err != nil {
 		log.Printf("pods cannot reach ClusterIP Services: %v", err)

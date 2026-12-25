@@ -227,6 +227,15 @@ func (p *Provider) warm(k string, made uint64) {
 func (p *Provider) capture(pod *corev1.Pod) {
 	ctx, cancel := context.WithTimeout(context.Background(), captureLongest)
 	defer cancel()
+	// Not put to sleep while it is captured.
+	p.mu.Lock()
+	p.busy[pod.UID] = true
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		delete(p.busy, pod.UID)
+		p.mu.Unlock()
+	}()
 	name := MachineName(pod)
 	of, ok, err := p.Forking.Points.MachineFork(ctx, name)
 	if err == nil && !ok {

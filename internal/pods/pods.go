@@ -78,6 +78,8 @@ type Provider struct {
 	Timeout time.Duration // of each call to virtax that Sync makes
 	// Forking, if set, forks the pods that ask for it.
 	Forking *Forking
+	// Sleeping, if set, hibernates the idle pods that ask for it; see sleep.go.
+	Sleeping *Sleeping
 	// LostAfter is how long a pod's machine must be missing before the pod is failed.
 	LostAfter time.Duration
 
@@ -102,6 +104,13 @@ type Provider struct {
 	tried     map[types.UID]bool   // pods whose capture was seen to
 	refused   map[types.UID]bool   // pods told why they are not forked
 	copies    map[types.UID]string // pods whose machine was restored, with the point
+	busy      map[types.UID]bool   // pods whose machine is being captured
+
+	// Of sleeping.
+	naps      map[types.UID]nap
+	seen      map[types.UID]time.Time // when a pod was last busy
+	execs     map[types.UID]int       // commands running in a pod
+	unwatched time.Time               // since when traffic is not all watched
 }
 
 // start is the trying, again and again, to make one pod's machine.
@@ -118,6 +127,7 @@ func New(machines Machines, network string, claims Claims) *Provider {
 		pods: map[string]*corev1.Pod{}, starting: map[string]*start{}, logs: map[string]string{},
 		discard: map[string]bool{}, missing: map[types.UID]time.Time{}, made: map[string]uint64{}, leftover: map[string]bool{},
 		capturing: map[virtax.Fork]bool{}, tried: map[types.UID]bool{}, refused: map[types.UID]bool{}, copies: map[types.UID]string{},
+		busy: map[types.UID]bool{}, naps: map[types.UID]nap{}, seen: map[types.UID]time.Time{}, execs: map[types.UID]int{},
 		LostAfter: lostAfter, now: time.Now, second: time.Second}
 }
 
@@ -370,9 +380,15 @@ func (p *Provider) join(k string, made uint64, machine, namespace string, copied
 		p.mu.Lock()
 		pod, there := p.pods[k]
 		wanted := there && p.made[k] == made && MachineName(pod) == machine && !finished(pod)
+		sleeping := there && p.naps[pod.UID] != 0
 		p.mu.Unlock()
 		if !wanted {
 			return
+		}
+		// Nothing can be run in a hibernated machine; the agent sleeps with it.
+		if sleeping {
+			time.Sleep(p.Retry)
+			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		err := p.Join(ctx, machine, namespace)
@@ -443,6 +459,10 @@ func (p *Provider) forget(pod *corev1.Pod) {
 	delete(p.tried, pod.UID)
 	delete(p.refused, pod.UID)
 	delete(p.copies, pod.UID)
+	delete(p.busy, pod.UID)
+	delete(p.naps, pod.UID)
+	delete(p.seen, pod.UID)
+	delete(p.execs, pod.UID)
 	if known, ok := p.pods[k]; ok && known.UID == pod.UID {
 		delete(p.pods, k)
 		delete(p.logs, k)
@@ -667,6 +687,15 @@ func (p *Provider) Sync(ctx context.Context) error {
 		if !ok {
 			continue
 		}
+		// A hibernated machine that is meant to be: its pod runs on, asleep.
+		if s.Asleep && p.Sleeping != nil && sleepAfter(pod) > 0 {
+			p.mu.Lock()
+			if p.naps[pod.UID] == 0 {
+				p.naps[pod.UID] = asleep
+			}
+			p.mu.Unlock()
+			s.Running = true
+		}
 		one, cancel := context.WithTimeout(ctx, p.Timeout)
 		err := p.update(one, pod, s)
 		cancel()
@@ -698,7 +727,7 @@ func (p *Provider) update(ctx context.Context, pod *corev1.Pod, s virtax.State) 
 	name := MachineName(pod)
 	var logs []byte
 	done := false
-	if s.Running && workload(pod, p.network).Wrapped() {
+	if s.Running && !s.Asleep && workload(pod, p.network).Wrapped() {
 		code, exited, err := p.machines.Exit(ctx, name)
 		if err != nil {
 			return err
@@ -859,6 +888,20 @@ func (p *Provider) RunInContainer(ctx context.Context, namespace, name, _ string
 	pod, err := p.GetPod(ctx, namespace, name)
 	if err != nil {
 		return err
+	}
+	if p.Sleeping != nil {
+		p.mu.Lock()
+		p.execs[pod.UID]++
+		p.mu.Unlock()
+		defer func() {
+			p.mu.Lock()
+			p.execs[pod.UID]--
+			p.seen[pod.UID] = p.now()
+			p.mu.Unlock()
+		}()
+		if err := p.awake(ctx, pod); err != nil {
+			return fmt.Errorf("waking the pod: %w", err)
+		}
 	}
 	command := virtax.Command{Args: args, TTY: attach.TTY(), Stdin: attach.Stdin(), Stdout: io.Discard, Stderr: io.Discard}
 	if out := attach.Stdout(); out != nil {

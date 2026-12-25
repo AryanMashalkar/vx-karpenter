@@ -1,5 +1,6 @@
 // vx-mesh connects pods that are virtax machines to the cluster's Services. "relay" runs on a real node; "agent" is put
-// in each pod's machine by vx-kubelet. See internal/mesh.
+// in each pod's machine by vx-kubelet. "watch" runs on every real node and tells vx-kubelet which pods were sent
+// something, so that sleeping ones are woken. See internal/mesh.
 package main
 
 import (
@@ -17,7 +18,7 @@ const tcpPort, dnsPort = 15001, 15053
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("usage: vx-mesh relay|agent")
+		log.Fatal("usage: vx-mesh relay|agent|watch")
 	}
 	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	services := flags.String("services", "10.43.0.0/16", "the cluster's Service addresses")
@@ -27,6 +28,8 @@ func main() {
 	flags.Parse(os.Args[2:])
 	var err error
 	switch os.Args[1] {
+	case "watch":
+		err = serveWatch()
 	case "relay":
 		err = serveRelay(*services)
 	case "agent":
@@ -46,7 +49,7 @@ func serveRelay(services string) error {
 	if token == "" {
 		return fmt.Errorf("%s is not set", mesh.TokenEnv)
 	}
-	address, err := relayAddress(os.Getenv("HOST_IP"))
+	address, err := nodeAddress(os.Getenv("HOST_IP"), mesh.RelayPort)
 	if err != nil {
 		return err
 	}
@@ -57,13 +60,29 @@ func serveRelay(services string) error {
 	return (&mesh.Relay{Token: token, Allowed: allowed}).Serve(l)
 }
 
-// relayAddress is the node's own address, at which pod machines reach it. The relay is on the node's network:
-// listening on every address would also open it to whatever reaches the node from outside.
-func relayAddress(host string) (string, error) {
+func serveWatch() error {
+	token := os.Getenv(mesh.TokenEnv)
+	if token == "" {
+		return fmt.Errorf("%s is not set", mesh.TokenEnv)
+	}
+	address, err := nodeAddress(os.Getenv("HOST_IP"), mesh.WatchPort)
+	if err != nil {
+		return err
+	}
+	l, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	return (&mesh.Watcher{Token: token, Counters: mesh.NewCounters()}).Serve(l)
+}
+
+// nodeAddress is the node's own address, at which the relay and watcher are reached. They are on the node's network:
+// listening on every address would also open them to whatever reaches the node from outside.
+func nodeAddress(host string, port int) (string, error) {
 	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
 		return "", fmt.Errorf("HOST_IP %q is not the node's address", host)
 	}
-	return net.JoinHostPort(host, strconv.Itoa(mesh.RelayPort)), nil
+	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
 func serveAgent(relay, services, dns, namespace string) error {
