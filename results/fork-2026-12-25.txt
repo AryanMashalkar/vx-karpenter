@@ -1,0 +1,14 @@
+# Printed by e2e/fork.sh, GitHub Actions run 51766328381, 25 December 2026 (one-server virtax cluster on the runner)
+cold start: the first replica Ready after 54.37 s
+point of warm-cd9dbbcb9-l592v ready 2.91 s after it was seen Ready
+forked replica warm-cd9dbbcb9-fh7vq Ready 1.70 s after the scale
+forked replica warm-cd9dbbcb9-xmhc5 Ready 1.72 s after the scale
+forked replica warm-cd9dbbcb9-xxxp4 Ready 1.73 s after the scale
+source  warm-cd9dbbcb9-l592v 10.64.0.3 {"started":"2026-12-25T10:05:59.284453466Z","warmSeconds":50.301933849,"born":"54abfa6cf4da7ff2","fresh":"7cc150401e163421","hostname":"default-warm-cd9dbbcb9-l592v-e53b4bac","addresses":["10.64.0.3"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-cd9dbbcb9-xxxp4 10.64.0.4 {"started":"2026-12-25T10:05:59.284453466Z","warmSeconds":50.301933849,"born":"54abfa6cf4da7ff2","fresh":"15d7ec29ea96c010","hostname":"default-warm-cd9dbbcb9-xxxp4-79fae93d","addresses":["10.64.0.4"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-cd9dbbcb9-xmhc5 10.64.0.6 {"started":"2026-12-25T10:05:59.284453466Z","warmSeconds":50.301933849,"born":"54abfa6cf4da7ff2","fresh":"2c309b1a27410223","hostname":"default-warm-cd9dbbcb9-xmhc5-86fc1f1a","addresses":["10.64.0.6"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-cd9dbbcb9-fh7vq 10.64.0.5 {"started":"2026-12-25T10:05:59.284453466Z","warmSeconds":50.301933849,"born":"54abfa6cf4da7ff2","fresh":"a03058d8aa0e0be5","hostname":"default-warm-cd9dbbcb9-fh7vq-65986c1f","addresses":["10.64.0.5"],"documents":40000,"terms":50000,"nearest":12909}
+3 copies answer, each warm without having warmed up (50.301933849 s in the source), with its own address, host name and random number
+a copy resolves Services through the mesh
+the point was removed with its template's last pod
+PASSED
