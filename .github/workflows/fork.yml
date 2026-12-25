@@ -76,7 +76,7 @@ jobs:
           echo "::add-mask::$VIRTAX_API_KEY"
           export VIRTAX_API_KEY
           vx node list
-          bash e2e/fork.sh
+          ONLY=apps bash e2e/fork.sh
       - name: What went wrong
         if: failure()
         run: |

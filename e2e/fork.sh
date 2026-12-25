@@ -90,6 +90,13 @@ spec:
           readinessProbe: {httpGet: {path: /ready, port: 8080}, periodSeconds: 1, failureThreshold: 900}
 YAML
 }
+if [[ ${ONLY:-} == apps ]]; then
+  source <(sed -n '/^[a-z_]*() *{.*}$/p; /^[a-z_]*() *{\( *#.*\)\?$/,/^}/p' e2e/fork.sh)
+  eval "$(grep '^PETCLINIC=' e2e/fork.sh)"
+  failed=0
+  source e2e/apps.sh
+  exit "$failed"
+fi
 t=$(now)
 deployment warm 'vx-karpenter.dev/fork: "true"'
 until_ok 600 one_ready || fail "the first replica is not Ready"

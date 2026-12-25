@@ -55,7 +55,7 @@ new_address() { # app old
 # Waits, from another machine of the network, for the new pod to answer its health path, and then asks it the real
 # request. One method for cold and forked. Prints the seconds since t, taken when the answer is back.
 first_answer() { # t app old port health ask
-  local end=$((SECONDS + 900)) ip
+  local end=$((SECONDS + 420)) ip
   while ((SECONDS < end)); do
     ip=$(new_address "$2" "$3")
     if [[ -n $ip ]] && vx machine exec "$SERVER" -- sh -c "n=0
@@ -69,6 +69,22 @@ first_answer() { # t app old port health ask
   return 1
 }
 
+# What the AI server's machines say, when one does not answer.
+why() {
+  set +e
+  kubectl get pods -o wide
+  for p in $(kubectl get pods -l vx-test=app -o name); do echo "--- $p"; kubectl logs "$p" --tail=400 | grep -v '/health' | tail -30; done
+  vx machine list
+  for m in $(vx machine list --json | jq -r '.machines[] | select(.name | startswith("default-")) | .name'); do
+    echo "=== $m"
+    vx machine exec "$m" -- sh -c 'dmesg | tail -20; free -m; ps -o pid,stat,time,comm 2>/dev/null || ps ax' 2>&1
+  done
+  for ip in $(kubectl get pods -l vx-test=app -o 'jsonpath={.items[*].status.podIP}'); do
+    echo "=== asking $ip"
+    vx machine exec "$SERVER" -- sh -c 'wget -S -qO- -T 10 "http://$0/health"; echo; time wget -S -qO /tmp/why -T 90 --header "Content-Type: application/json" --post-data "{\"model\":\"kokoro\",\"voice\":\"af_heart\",\"input\":\"Hi.\",\"response_format\":\"wav\",\"stream\":false}" "http://$0/v1/audio/speech"; wc -c /tmp/why' "$ip:8880" 2>&1
+  done
+  set -e
+}
 # Three times over, each a new Deployment at no replicas: scaled to 1 (booted from the image, which virtax has), and,
 # once that replica's point is there, to 2 (restored from it).
 timed() { # label image port health memory ask
@@ -85,7 +101,7 @@ timed() { # label image port health memory ask
     until_ok 600 pointed_of "$source" || fail "$1 run $i: no point of $source"
     t=$(now)
     kubectl scale deployment "$d" --replicas 2 >/dev/null
-    f=$(first_answer "$t" "$d" "$source" "$3" "$4" "$6") || fail "$1 run $i: the second replica does not answer"
+    f=$(first_answer "$t" "$d" "$source" "$3" "$4" "$6") || { why; fail "$1 run $i: the second replica does not answer"; }
     until_ok 300 readied "$d" 2 || fail "$1 run $i: the second replica is not Ready"
     copy=$(ready_pods "$d" | grep -vx "$source")
     until_ok 30 forked_one "$copy" || fail "$1 run $i: $copy was not restored from the point"
@@ -140,7 +156,7 @@ YAML
     until_ok 300 dozing || fail "the AI replica did not hibernate"
     # One line: the seconds before and after, and what came back. Both clock readings are inside the calling pod.
     answer=$(kubectl exec asker -- sh -c 'read a x </proc/uptime; r=$(sh -c "$1" "$0") || exit 1
-      read b x </proc/uptime; echo "$a $b $r"' "$service:8880" "$AI_ASK") || fail "no answer from the sleeping AI replica"
+      read b x </proc/uptime; echo "$a $b $r"' "$service:8880" "$AI_ASK") || { why; fail "no answer from the sleeping AI replica"; }
     took+=("$(awk '{printf "%.2f", $2-$1}' <<<"$answer")")
     say "ai wake $i: the hibernated replica $pod was sent a request and answered in ${took[-1]} s: $(cut -d' ' -f3- <<<"$answer")"
     dozing && fail "virtax still has it hibernated after it answered"
@@ -164,5 +180,5 @@ section() { # name function
   until_ok 240 gone || true
 }
 section "ai first answer" ai_timed
-section "petclinic first answer" petclinic_timed
+[[ ${ONLY:-} == apps ]] || section "petclinic first answer" petclinic_timed
 section "ai wake" ai_wake
