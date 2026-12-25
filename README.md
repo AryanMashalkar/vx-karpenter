@@ -47,7 +47,8 @@ flowchart LR
 
 ## Quickstart
 
-The image is not published: build it and push it where your cluster can pull it. It holds both programs.
+The image holds both programs. It is published as `ghcr.io/aryanmashalkar/vx-kubelet` once this repository is public;
+until then, build it and push it where your cluster can pull it.
 
 ```sh
 docker build -t REGISTRY/vx-kubelet . && docker push REGISTRY/vx-kubelet
@@ -287,3 +288,7 @@ Pods as machines:
 `internal/nodeclass` the class's status; `internal/pods`, `internal/mesh`, `internal/lb`, `internal/csi` the second
 part; `internal/virtax` the virtax calls; `deploy/` manifests. `proto/` holds virtax's API definitions (Apache-2.0, see
 `proto/LICENSE`); `hack/gen.sh` generates `internal/pb` from them.
+
+## License
+
+Apache-2.0, see [`LICENSE`](LICENSE).
