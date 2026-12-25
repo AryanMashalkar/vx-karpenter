@@ -8,6 +8,7 @@ import { createScaler, createArm } from './controls.js';
 import { takeToken, live } from './source.js';
 import { createWorld } from './world.js';
 import * as hud from './hud.js';
+import raceData from './race-data.json';
 import { createRace } from './race.js';
 
 const params = new URLSearchParams(location.search);
@@ -185,7 +186,7 @@ function load(text) {
   const film = compose(entries);
   player = { entries, film, index: -1, t: 0, playing: false, speed: 1, end: film.duration };
   $('#scrub').max = String(player.end);
-  hud.ending(film.beats.at(-1).summary, sample);
+  hud.ending(film.beats.at(-1).summary, sample, raceData);
   const badge = $('#mode');
   badge.textContent = sample ? 'SAMPLE replay · invented data' : `Replay · recorded ${header.recordedAt?.slice(0, 16).replace('T', ' ') ?? ''} UTC`;
   badge.className = sample ? 'sample' : 'replayed';

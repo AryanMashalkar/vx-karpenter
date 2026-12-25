@@ -136,6 +136,9 @@ pre { margin: 10px 0 0; max-height: 230px; overflow: auto; background: #040917; 
 #ending dd { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 #ending dd b { font-size: clamp(26px, 3.2vw, 40px); font-weight: 800; font-stretch: 112%; color: var(--warm); }
 #ending dd span, #ending-note { color: var(--soft); }
+#ending summary { color: var(--soft); cursor: pointer; font-size: 14px; }
+#ending details[open] summary { margin-bottom: 12px; }
+#ending dd b { font-size: 20px; }
 #ending .project { font-weight: 800; font-stretch: 125%; font-size: 20px; color: var(--ice); }
 #ending .buttons { margin: 0; flex: none; }
 .ended #caption, .ended #labels, .ended #roster, .ended #detail, .ended #timeline, .ended .controls, .ended h1 { visibility: hidden; }

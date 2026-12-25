@@ -296,7 +296,9 @@ const range = (list) => {
 };
 
 // The end card holds what the recording measured, and says so when it measured nothing.
-export function ending(summary, sample) {
+export function ending(summary, sample, race) {
+  // The end is about forking; what this recording timed is kept, folded away.
+  $('#ending-race').textContent = `Measured in run ${race.run}, ${race.date}: ${race.cold.replicas} more replicas all Ready in ${race.warm.seconds} s forked, ${race.cold.seconds} s cold.`;
   const rows = [['Node Ready', summary.nodes, 'after its NodeClaim was made'], ['NodeClaim Ready', summary.ready, 'after it was made'], ['First pod Running on it', summary.pods, 'after that claim'], ['A pod as its own machine', summary.machines, 'from created to Running']]
     .filter(([, list]) => list.length);
   replace($('#ending-numbers'), rows.map(([what, list, from]) => h('div', { 'data-id': what },

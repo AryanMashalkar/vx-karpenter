@@ -46,7 +46,7 @@ export function frameAt(data, t, options) {
       : !out.forked.ready ? 'kubectl scale. This is real time.'
         : !out.cold.ready ? (speed === 1 ? `Forked: all ${n} Ready. Cold: still warming up.` : `The same clock, now ${FAST}× faster. Cold is still warming up.`)
           : `Forked: ${data.warm.seconds} s. Cold: ${data.cold.seconds} s.`;
-    out.note = `The first replica is cold either way (${data.coldStart} s). The ${n} cold ones start at once and share one server’s CPU.`;
+    out.note = `${alone(data)} The ${n} cold ones warm up at once and share one server’s CPU.`;
   } else if (act === 'memory') {
     const grow = clamp((t - a.memory - 0.4) / 2.6);
     out.grow = grow;
@@ -54,8 +54,8 @@ export function frameAt(data, t, options) {
     out.forked = { mib: Math.round(data.warm.mib * grow), each: data.warm.mibEach };
     out.ratio = data.cold.mib / data.warm.mib;
     out.caption = grow < 1 ? `What did those ${n} replicas cost the host’s memory?`
-      : `Forked clones share the warm pod’s memory: ${Math.round(out.ratio)}× less of the host’s.`;
-    out.note = `One cube is ${CUBE} MiB. The first replica of each, and the point, are not counted.`;
+      : `Right after the restore, while idle, the forked replicas took ${Math.round(out.ratio)}× less of the host’s memory.`;
+    out.note = `One cube is ${CUBE} MiB. Excluding the point, and the first replica of each.`;
   } else if (act === 'sleep') {
     const since = t - a.request;
     out.sent = since >= 0;
@@ -67,12 +67,19 @@ export function frameAt(data, t, options) {
     out.caption = !out.sent ? `Idle for ${data.sleep.after} s, a pod is hibernated: still Ready, but no machine is running.`
       : !out.answered ? 'A request arrives at its Service. Real time.'
         : `The sleeping pod woke and answered in ${data.sleep.answered} s.`;
-    out.note = `The next request took ${data.sleep.next} s. virtax had the machine running ${data.sleep.running} ms after it was asked for.`;
+    const awake = data.awake ? `Awake, a request took ${data.awake.median} s (median of ${data.awake.requests}).` : `The next request took ${data.sleep.next} s.`;
+    out.note = `${awake} virtax had the machine running ${data.sleep.running} ms after it was asked for.`;
   } else {
     out.caption = '';
     out.note = '';
   }
   return out;
+}
+
+// alone says what one replica by itself took, beside the burst of several.
+export function alone(data) {
+  if (data.single) return `One replica alone (median of ${data.single.cold.runs}): cold ${data.single.cold.median} s, forked ${data.single.forked.median} s.`;
+  return `One cold start alone took ${data.coldStart} s; the replicas forked beside it, ${Math.min(...data.forkedReady)} to ${Math.max(...data.forkedReady)} s.`;
 }
 
 // cubes gives the cubes that stand for so much memory: whole ones, and the part of one that is left.

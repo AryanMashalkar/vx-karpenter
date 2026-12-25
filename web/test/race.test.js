@@ -80,3 +80,32 @@ test('the race is about 25 seconds, and what follows it is called another run', 
   assert.equal(frameAt(data, next.duration).act, 'sleep');
   assert.ok(frameAt(data, next.duration, { next: true }).done);
 });
+
+// What e2e/fork.sh prints from now on, over the results that are there.
+const newer = text
+  .replace(/^the point was removed.*$/m, (line) => `${line}
+single replica, cold: median 54.2 s, range 53.9 to 55.51 s over 3 runs (55.51 53.9 54.2)
+single replica, forked: median 1.7 s, range 1.6 to 1.9 s over 3 runs (1.6 1.7 1.9)
+point cost: host disk used grew by 900 MiB, memory available fell by 12 MiB`)
+  .replace(/^request to the sleeping/m, 'awake: median 0.03 s, range 0.02 to 0.05 s over 5 requests, answered by sleepy-1\nrequest to the sleeping')
+  .replace(/answered in 1\.08 s:/, 'answered in 1.08 s by sleepy-1:')
+  .replace(/^the next request answered in 1\.04 s$/m, 'the next request answered in 1.04 s by sleepy-1')
+  + 'petclinic: cold replica Ready after 41 s\nREAL APP FAILED: no\n';
+
+test('the newer lines are read, and the older results still are without them', () => {
+  assert.equal(data.single, undefined);
+  const d = parseResults(newer);
+  assert.deepEqual(d.single, { cold: { median: 54.2, min: 53.9, max: 55.51, runs: 3 }, forked: { median: 1.7, min: 1.6, max: 1.9, runs: 3 } });
+  assert.deepEqual(d.awake, { median: 0.03, min: 0.02, max: 0.05, requests: 5 });
+  assert.equal(d.sleep.answered, 1.08);
+  assert.equal(parseResults(newer.replace('running 316ms', 'running 1.25s')).sleep.running, 1250);
+});
+
+test('one replica alone is told beside the burst, and the memory as read idle, without the point', () => {
+  const a = acts(data);
+  assert.match(frameAt(data, INTRO + 1).note, /One cold start alone took 55\.51 s; .* 1\.61 to 1\.96 s\./);
+  assert.match(frameAt(parseResults(newer), INTRO + 1).note, /median of 3\): cold 54\.2 s, forked 1\.7 s/);
+  const f = frameAt(data, a.sleep - 0.01);
+  assert.match(f.caption, /after the restore, while idle/);
+  assert.match(f.note, /Excluding the point/);
+});
