@@ -1,6 +1,6 @@
 # Mitosis: Kubernetes pods that divide instead of booting
 
-## Your app takes a minute to start. Now copy it in 2 seconds.
+## Your app takes a minute to start. Now copy it in under 3 seconds.
 
 **For teams whose pods are slow to warm up:** they load, compute or compile before they can serve, and every new
 replica does it all again. Mitosis starts one the slow way, then copies it, warm memory and all. It runs on k3s on
