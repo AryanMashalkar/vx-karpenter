@@ -402,7 +402,9 @@ YAML
   vets() { vx machine exec "$SERVER" -- wget -qO- -T 10 "http://$(address "$1"):9966/petclinic/api/vets"; }
   until_ok 60 vets "$copy" || fail "$copy does not answer"
   a=$(vets "$source") && b=$(vets "$copy") || fail "petclinic does not answer"
-  [[ -n $a && $(jq -S . <<<"$a") == $(jq -S . <<<"$b") ]] || fail "$copy answers otherwise than $source"
+  # The server keeps each vet's specialties in a set, so their order can differ between two machines with the same data.
+  same() { jq -S 'walk(if type == "array" then sort else . end)' <<<"$1"; }
+  [[ -n $a && $(same "$a") == $(same "$b") ]] || fail "$copy answers otherwise than $source: $(diff <(same "$a") <(same "$b") | head -20)"
   say "petclinic: $source and $copy give the same list of $(jq length <<<"$b") vets"
   kubectl delete deployment petclinic --wait=true --timeout=120s >/dev/null
   until_ok 120 only 1 || fail "$(machines) machines are left after petclinic was deleted"
