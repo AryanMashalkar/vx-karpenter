@@ -129,9 +129,9 @@ for p in "${!seen[@]}"; do
   r=$(report "$p")
   say "forked  $p $(address "$p") $r"
   reports+=$'\n'"$r"
-  [[ $(field "$r" .born) == $(field "$first" .born) && $(field "$r" .started) == $(field "$first" .started) &&
-    $(field "$r" .warmSeconds) == $(field "$first" .warmSeconds) ]] || fail "$p is not a copy of $source's memory: it started by itself"
-  [[ $(field "$r" .nearest) == $(field "$first" .nearest) ]] || fail "$p's index answers otherwise"
+  [[ $(field "$r" .born) == "$(field "$first" .born)" && $(field "$r" .started) == "$(field "$first" .started)" &&
+    $(field "$r" .warmSeconds) == "$(field "$first" .warmSeconds)" ]] || fail "$p is not a copy of $source's memory: it started by itself"
+  [[ $(field "$r" .nearest) == "$(field "$first" .nearest)" ]] || fail "$p's index answers otherwise"
   [[ $(field "$r" '.addresses | index("'"$(address "$p")"'") != null') == true ]] || fail "$p does not have its pod's address inside"
 done
 for f in .fresh .hostname '.addresses[0]'; do
@@ -404,7 +404,7 @@ YAML
   a=$(vets "$source") && b=$(vets "$copy") || fail "petclinic does not answer"
   # The server keeps each vet's specialties in a set, so their order can differ between two machines with the same data.
   same() { jq -S 'walk(if type == "array" then sort else . end)' <<<"$1"; }
-  [[ -n $a && $(same "$a") == $(same "$b") ]] || fail "$copy answers otherwise than $source: $(diff <(same "$a") <(same "$b") | head -20)"
+  [[ -n $a && "$(same "$a")" == "$(same "$b")" ]] || fail "$copy answers otherwise than $source: $(diff <(same "$a") <(same "$b") | head -20)"
   say "petclinic: $source and $copy give the same list of $(jq length <<<"$b") vets"
   kubectl delete deployment petclinic --wait=true --timeout=120s >/dev/null
   until_ok 120 only 1 || fail "$(machines) machines are left after petclinic was deleted"
