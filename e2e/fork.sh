@@ -21,7 +21,7 @@ REGISTRY=$IP:5000
 docker run -d --name vx-registry -p 5000:5000 docker.io/library/registry:2 >/dev/null
 docker build -q -f e2e/warm.Dockerfile -t 127.0.0.1:5000/vx-warm:dev . >/dev/null
 until_ok 60 docker push -q 127.0.0.1:5000/vx-warm:dev
-vx registry-credential create "$REGISTRY" --username anonymous --password anonymous >/dev/null
+echo anonymous | vx registry-credential create "$REGISTRY" --username anonymous --password-stdin >/dev/null
 
 server
 load_image
