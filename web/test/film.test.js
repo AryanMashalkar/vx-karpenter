@@ -87,7 +87,7 @@ test('the end card holds only numbers from the data', () => {
   assert.deepEqual(end.summary.pods.map((r) => r.seconds), [9.8, 10.6]);
   assert.deepEqual(end.summary.machines.map((r) => r.seconds), [3.3]);
   const none = compose(sample.slice(0, 1)).beats.at(-1);
-  assert.deepEqual(none.summary, { ready: [], pods: [], machines: [] });
+  assert.deepEqual(none.summary, { nodes: [], ready: [], pods: [], machines: [] });
 });
 
 test('many nodes at once are one shot and one caption', () => {

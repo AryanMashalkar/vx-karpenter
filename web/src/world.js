@@ -22,6 +22,7 @@ const clamp = (x) => Math.min(1, Math.max(0, x));
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 const smooth = (a, b, x) => ease(clamp((x - a) / (b - a)));
 const TRAIL = 40;
+const CLEAR = 12; // the nearest the camera comes to the middle of the crystal, which is 3.15 wide with rings of 4.5
 
 export function createWorld(canvas, { reduced, keepQuality, onPick }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -65,7 +66,7 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
   controls.enableDamping = !reduced;
   controls.maxPolarAngle = Math.PI * 0.48;
   controls.minDistance = 5;
-  controls.maxDistance = 160;
+  controls.maxDistance = 320; // a tall screen needs to stand far back
   controls.target.set(0, 2, -1);
   let handsOn = 0; // until when the camera is the viewer's
   controls.addEventListener('start', () => { handsOn = Infinity; });
@@ -193,7 +194,7 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
       e.waiting = !p.node;
       e.shown = visible;
       e.size = p.actions || p.machine ? 1 : 0.6;
-      e.color = p.phase === 'Failed' || p.deleting ? COLOR.error : p.phase === 'Running' ? (p.machine ? COLOR.machine : COLOR.warm) : p.phase === 'Succeeded' ? COLOR.server : COLOR.ice;
+      e.color = p.deleting ? COLOR.server : p.phase === 'Failed' ? COLOR.error : p.phase === 'Running' ? (p.machine ? COLOR.machine : COLOR.warm) : p.phase === 'Succeeded' ? COLOR.server : COLOR.ice;
       e.strength = !p.actions && !p.machine ? 0.55 : p.phase === 'Running' && p.ready ? 1.8 : 1.1;
       if (e.fresh) e.object.position.copy(p.machine || !model.animate ? e.to : P.clone().setY(8));
       e.fresh = false;
@@ -438,7 +439,7 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
   const wrap = (text, width) => text.split('\n').flatMap((line) => (line.length ? line.match(new RegExp(`.{1,${width}}`, 'g')) : ['']));
 
   const LINE = 48;
-  const shape = () => (portrait() ? [660, 26] : [1024, 44]);
+  const shape = () => (portrait() ? [700, 29] : [1024, 44]);
   const cardPixels = (data) => 150 + wrap(data.text, shape()[1]).slice(-9).length * LINE + (data.code ? LINE : 0);
   let tall = 576; // the height of the card in pixels of its canvas, 1024 wide
   function paint(data, chars) {
@@ -463,8 +464,11 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
     g.lineWidth = 3;
     g.stroke();
     g.fillStyle = '#d9a0ff';
-    g.font = '600 38px ui-monospace, Menlo, Consolas, monospace';
-    g.fillText(wrap(`${data.shell ? '$ ' : ''}${data.title}`, cols - 4)[0], 34, 64);
+    // The whole command, however narrow the card: smaller letters before letters left out.
+    const title = `${data.shell ? '$ ' : ''}${data.title}`;
+    let size = 38;
+    do g.font = `600 ${size}px ui-monospace, Menlo, Consolas, monospace`; while (g.measureText(title).width > wide - 68 && --size > 22);
+    g.fillText(title, 34, 64, wide - 68);
     g.fillStyle = 'rgba(185,138,232,.35)';
     g.fillRect(34, 88, wide - 68, 2);
     g.fillStyle = '#dbe8f8';
@@ -579,7 +583,7 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
   }
 
   const ballOfNode = (n) => [n.at.clone().setY(n.kind === 'virtual' ? 2 : 1.6), n.kind === 'virtual' ? 4.2 : 2.7];
-  const theCrystal = () => [P.clone().setY(4.6), 4.8];
+  const theCrystal = () => [P.clone().setY(4.6), 5.2];
   function everything() {
     const balls = [theCrystal()];
     for (const n of nodes.values()) if (n.kind !== 'virtual' && n.leaving === null) balls.push(ballOfNode(n));
@@ -608,12 +612,11 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
         if (!lands.length) break;
         const first = beat.timers[0];
         const lastLand = Math.max(...beat.timers.map((t) => t.land));
-        const held = P.clone().setY(3.6);
-        const push = { target: held.clone(), position: held.clone().add(V(3.2, 2.2, 15).lerp(V(1.3, 1, 7.2), smooth(0, first.launch, age))) };
+        const push = fit([theCrystal()], V(0.21, 0.15, 1), 1.3 - smooth(0, first.launch, age) * 0.25);
         const headroom = Math.min(170, height * 0.22);
         // Seen from the side, the way from the crystal to the ice is an arc; a tall screen looks along it instead.
         const arc = fit([theCrystal(), ...lands, [P.clone().lerp(lands[0][0], 0.5).setY(7.5), 1.5]], portrait() ? V(0.45, 0.42, 1) : V(1, 0.24, 0.42), 0.86, headroom);
-        const landed = fit(lands, V(0.3 - smooth(lastLand, beat.hold, age) * 0.22 * sway, 0.46, 1), 1.04, headroom);
+        const landed = fit([theCrystal(), ...lands], V(0.3 - smooth(lastLand, beat.hold, age) * 0.22 * sway, 0.46, 1), 1.04, headroom);
         const v = mix(mix(push, arc, smooth(first.launch - 100, first.launch + 1500, age)), landed, smooth(lastLand - 1100, lastLand + 700, age));
         const since = age - first.land;
         if (sway && since > 0 && since < 500) v.position.y += Math.sin(since * 0.07) * 0.28 * (1 - since / 500);
@@ -621,7 +624,7 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
       }
       case 'pods': {
         const hosts = nodesOfBeat(beat).map(ballOfNode);
-        if (hosts.length) return fit(hosts, V(-0.45 + age * 0.00003 * sway, 0.46, 1), 1.08);
+        if (hosts.length) return fit([theCrystal(), ...hosts], V(-0.45 + age * 0.00003 * sway, 0.46, 1), 1.08);
         break;
       }
       case 'born':
@@ -677,7 +680,12 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
     const k = cut || reduced ? 1 : 1 - Math.exp(-dt * (beat?.kind === 'restore' ? 6 : 2.4));
     camera.position.lerp(want.position, k);
     controls.target.lerp(want.target, k);
+    // A move from one shot to the next must not pass through the crystal.
+    away.copy(camera.position).sub(heart);
+    if (away.length() < CLEAR) camera.position.copy(heart).addScaledVector(away.normalize(), CLEAR);
   }
+  const heart = P.clone().setY(4.6);
+  const away = V(0, 0, 0);
 
   // ---- each frame
 
@@ -726,7 +734,9 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
     }
 
     const pulse = stage(beat, age);
-    crystal.userData.set(pointLit, pulse);
+    crystal.userData.set(pointLit, pulse * 0.35);
+    // The launch is bright of itself: the bloom gives way to it, and more so where the screen is small.
+    bloom.strength = (portrait() ? 0.35 : 0.55) * (beat?.kind === 'restore' ? 0.45 + 0.55 * smooth(5200, 7000, age) : 1);
     if (!reduced) {
       sky.userData.tick(clock);
       snow.userData.tick(dt, clock);
@@ -854,6 +864,11 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
     setInset(next) { inset = next; resize(); },
     setDirector(on) { directing = on; handsOn = 0; },
     info: () => ({ ...renderer.info.memory, level: LEVELS.indexOf(level) }),
+    // Where the camera is, and whether the whole crystal is in the picture.
+    view: () => {
+      const corners = [[3.15, 3.2, 0], [-3.15, 3.2, 0], [0, 9.2, 0], [0, 0, 0]].map(([x, y, z]) => V(x, y, z).add(P).project(camera));
+      return { away: camera.position.distanceTo(heart), whole: corners.every((c) => Math.abs(c.x) <= 1 && Math.abs(c.y) <= 1) };
+    },
     get director() { return directing; },
   };
 }

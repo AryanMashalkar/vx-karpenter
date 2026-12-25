@@ -74,12 +74,15 @@ function narrate(happened) {
       const src = row.ready.src === 'api' || row.created.src === 'api' ? 'api' : 'seen';
       const waiting = gathering.find((g) => g.name === e.name);
       const beat = queue.find((b) => b.kind === 'restore' && b.nodes.includes(e.name));
-      if (waiting) Object.assign(waiting, { seconds: e.seconds, src });
+      const seen = row.nodeReady;
+      const node = seen && { seconds: Math.round((seen.at - row.created.at) / 100) / 10, src: seen.src === 'api' || row.created.src === 'api' ? 'api' : 'seen' };
+      if (waiting) Object.assign(waiting, { seconds: e.seconds, src, node });
       else if (beat) {
         const t = beat.timers.find((x) => x.name === e.name);
         const age = beat.at === undefined ? 0 : now - beat.at;
-        Object.assign(t, { seconds: e.seconds, src, settle: Math.max(t.settle, age + 1200) });
-        beat.hold = Math.max(beat.hold, t.settle + 1500);
+        // Live, the time has really passed: the measured value is shown at once.
+        Object.assign(t, { seconds: e.seconds, src, node, settle: age });
+        beat.hold = Math.max(beat.hold, age + 2700);
       } else queue.push(beatsFor([e]), now);
     }
   }
@@ -414,7 +417,7 @@ function loop(now) {
     if (detailShown !== !$('#detail').hidden) { detailShown = !$('#detail').hidden; layout(); }
   }
   moved = hud.caption(titled ? '' : beat?.caption ?? '') || moved;
-  moved = hud.timers(titled ? null : beat, age, sample) || moved;
+  moved = hud.timers(titled ? null : beat, age, sample, player?.speed) || moved;
   const end = beat?.kind === 'end' && !titled && !dismissed && age > 1500;
   if ($('#ending').hidden === end) {
     $('#ending').hidden = !end;
@@ -434,6 +437,6 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 // For looking at it from outside: what is held, and which beat is on screen.
-window.__vx = { info: () => world?.info(), beats: () => player?.film.beats, seek: (t) => { play(false); world?.release(); seek(t); }, play };
+window.__vx = { info: () => world?.info(), view: () => world?.view(), beats: () => player?.film.beats, seek: (t) => { play(false); world?.release(); seek(t); }, play };
 layout();
 requestAnimationFrame(loop);

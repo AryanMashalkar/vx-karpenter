@@ -1,15 +1,15 @@
 // Everything drawn over the world: the roster (which is also the whole view without 3D), the details of what is
 // chosen, the restore timeline, captions and the names floating over things.
 import { $, h, replace } from './dom.js';
-import { phases, podKey } from './reducer.js';
+import { phases, podKey, podState, tone, nameOf } from './reducer.js';
 import { short, timerValue } from './film.js';
 
-const STEP = { launch: 'machine made', register: 'joined', ready: 'ready', pod: 'first pod' };
+const STEP = { launch: 'machine made', register: 'joined', node: 'Node Ready', ready: 'NodeClaim Ready', pod: 'first pod' };
 const sec = (n) => (n === null || n === undefined ? '–' : `${n.toFixed(1)} s`);
 const between = (marks, a, b) => (marks[a] && marks[b] ? (marks[b].at - marks[a].at) / 1000 : null);
 const about = (marks, a, b) => (marks[a]?.src === 'api' || marks[b]?.src === 'api' ? '≈ ' : '');
+const nodeAfter = (row) => row?.nodeReady && `${row.nodeReady.src === 'api' || row.created.src === 'api' ? '≈ ' : ''}${sec((row.nodeReady.at - row.created.at) / 1000)}`;
 const nodeState = (node, claim) => (claim?.deleting || node?.deleting ? 'removing' : node?.ready ? 'ready' : node ? 'joining' : claim?.marks.launched ? 'restored, joining' : 'restoring');
-const tone = (p) => (p.deleting || p.phase === 'Failed' ? 'bad' : p.phase === 'Running' ? (p.machine ? 'machine' : 'warm') : p.phase === 'Succeeded' ? 'quiet' : 'ice');
 
 export function nodesOf(state) {
   const claims = new Map(state.claims.map((c) => [c.node || c.name, c]));
@@ -22,9 +22,9 @@ export function nodesOf(state) {
 export function renderRoster(model, selected) {
   const state = model.state;
   if (!state) return;
-  const item = (id, label, note, cls = '') => h('button', { class: `item ${cls}`, 'data-id': id, 'data-choose': id, 'aria-pressed': String(selected === id), title: label },
+  const item = (id, label, note, cls = '', title = label) => h('button', { class: `item ${cls}`, 'data-id': id, 'data-choose': id, 'aria-pressed': String(selected === id), title },
     h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'name' }, label), note && h('span', { class: 'note' }, note));
-  const podItem = (p) => item(`pod:${p.uid}`, p.name, p.deleting ? 'deleting' : p.reason || (p.phase === 'Running' && !p.ready ? 'not ready' : p.phase.toLowerCase()), `pod ${tone(p)}`);
+  const podItem = (p) => item(`pod:${p.uid}`, nameOf(model, podKey(p)), podState(p), `pod ${tone(p)}`, p.name);
   const group = (title, ...children) => h('section', { 'data-id': `group:${title}` }, h('h2', {}, title), ...children);
 
   const nodes = nodesOf(state).map((n) => {
@@ -33,7 +33,7 @@ export function renderRoster(model, selected) {
     const others = here.length - mine.length;
     const title = n.kind === 'virtual' ? `${n.name} · each pod a machine` : n.name;
     return h('div', { class: `nodecard ${n.kind}`, 'data-id': `card:${n.name}` },
-      item(`node:${n.name}`, title, n.kind === 'virtual' ? '' : nodeState(n.node, n.claim), `node ${n.claim?.deleting ? 'bad' : n.node?.ready ? (n.kind === 'restored' ? 'warm' : 'quiet') : 'ice'}`),
+      item(`node:${n.name}`, title, n.kind === 'virtual' ? '' : nodeState(n.node, n.claim), `node ${n.claim?.deleting ? 'quiet' : n.node?.ready ? (n.kind === 'restored' ? 'warm' : 'quiet') : 'ice'}`),
       mine.map(podItem),
       others > 0 && h('p', { class: 'others' }, `and ${others} system pod${others > 1 ? 's' : ''}`));
   });
@@ -56,17 +56,19 @@ export function renderTimeline(model, sample) {
     rows.length === 0 && h('p', { class: 'empty' }, 'No node has been restored yet. Scale the demo up and each step of the restore is timed here.'),
     rows.map((r) => {
       const steps = phases(r);
-      const total = steps.filter((p) => p.key !== 'pod').reduce((end, p) => Math.max(end, p.start + p.seconds), 0);
+      const reached = (key) => { const p = steps.find((x) => x.key === key); return p && `${p.src === 'api' || r.created.src === 'api' ? '≈ ' : ''}${sec(p.after)}`; };
+      const node = reached('node');
+      const claim = reached('ready');
       return h('div', { class: `row${r.gone ? ' gone' : ''}`, 'data-id': `restore:${r.name}` },
         h('button', { class: 'row-name', 'data-id': `row:${r.name}`, 'data-choose': `node:${r.node || r.name}`, title: r.name }, r.name),
-        h('div', { class: 'bar', role: 'img', 'aria-label': steps.map((p) => `${STEP[p.key]} after ${sec(p.start + p.seconds)}`).join(', ') || 'starting' },
+        h('div', { class: 'bar', role: 'img', 'aria-label': steps.map((p) => `${STEP[p.key]} after ${sec(p.after)}`).join(', ') || 'starting' },
           steps.map((p) => h('span', { class: `seg ${p.key}`, 'data-id': p.key, style: `left:${(p.start / longest) * 100}%;width:${(p.seconds / longest) * 100}%`, title: `${STEP[p.key]}: ${sec(p.seconds)}` }))),
-        h('span', { class: 'total' }, r.ready ? `Ready ${r.ready.src === 'api' ? '≈ ' : ''}${sec(total)}` : r.gone ? 'removed' : 'restoring'),
+        h('span', { class: 'total' }, [node && `Node ${node}`, claim && `Claim ${claim}`].filter(Boolean).join(' · ') || (r.gone ? 'removed' : 'restoring')),
         h('span', { class: 'total pod-total' }, r.pod ? `pod ${sec((r.pod.at - r.created.at) / 1000)}` : ''));
     }));
   const every = model.state?.cluster.pollMs;
   $('#timing-note').textContent = sample ? 'SAMPLE: these times are made up, not measured.'
-    : `Seconds from the NodeClaim’s creation, as seen by reading the cluster${every ? ` every ${(every / 1000).toLocaleString('en')} s` : ''}. ≈: the API’s times, to the second.`;
+    : `Node: Node Ready. Claim: NodeClaim Ready. Seconds from the NodeClaim’s creation, as seen by reading the cluster${every ? ` every ${(every / 1000).toLocaleString('en')} s` : ''}. ≈: the API’s times, to the second.`;
 }
 
 function facts(pairs) {
@@ -101,14 +103,14 @@ export function renderDetail(model, selected, { replay, shown, armed }) {
       body = [facts([['kind', { server: 'server node, booted', restored: 'restored from the point', virtual: 'virtual node (vx-kubelet)' }[n.kind]],
         ['state', nodeState(n.node, n.claim)], ['cpu', n.node?.cpu], ['memory', n.node?.memory],
         ['claim → machine', m.launched && sec(between(m, 'created', 'launched'))], ['claim → joined', m.registered && sec(between(m, 'created', 'registered'))],
-        ['claim → Ready', m.ready && sec(between(m, 'created', 'ready'))], ['pods', state.pods.filter((p) => p.node === n.name).length]]),
+        ['claim → Node Ready', nodeAfter(model.rows.get(n.claim?.name))], ['claim → NodeClaim Ready', m.ready && sec(between(m, 'created', 'ready'))], ['pods', state.pods.filter((p) => p.node === n.name).length]]),
       eventsFor(state, `Node/${n.name}`), eventsFor(state, `NodeClaim/${n.claim?.name}`)];
     }
   } else if (state && kind === 'pod') {
     pod = state.pods.find((p) => p.uid === key);
     if (pod) {
-      title = pod.name;
-      body = [facts([['namespace', pod.ns], ['phase', pod.deleting ? 'deleting' : pod.phase], ['reason', pod.reason], ['runs as', pod.machine ? 'its own virtax machine' : 'a container on a node'],
+      title = nameOf(model, podKey(pod));
+      body = [facts([['name', pod.name], ['namespace', pod.ns], ['phase', pod.deleting ? 'deleting' : pod.phase], ['reason', pod.reason], ['runs as', pod.machine ? 'its own virtax machine' : 'a container on a node'],
         ['node', pod.node || 'none yet'], ['address', pod.ip], ['image', pod.image], ['restarts', pod.restarts],
         ['created → Running', pod.marks.running && about(pod.marks, 'created', 'running') + sec(between(pod.marks, 'created', 'running'))]]),
       eventsFor(state, `Pod/${pod.name}`)];
@@ -183,7 +185,7 @@ function words(l, model, sample) {
   if (l.kind === 'machine') {
     const p = l.entry.pod;
     const ran = between(p.marks, 'created', 'running');
-    return [p.name, p.phase === 'Running' ? `its own machine${ran !== null ? ` · ${about(p.marks, 'created', 'running')}${sec(ran)}${sample ? ' (sample)' : ''}` : ''}` : p.reason || p.phase, ''];
+    return [nameOf(model, podKey(p)), p.deleting ? 'deleting' : p.phase === 'Running' ? `its own machine${ran !== null ? ` · ${about(p.marks, 'created', 'running')}${sec(ran)}${sample ? ' (sample)' : ''}` : ''}` : p.reason || p.phase, ''];
   }
   const e = l.entry;
   if (l.kind === 'virtual') return ['virtax', 'pods as machines', ''];
@@ -191,7 +193,10 @@ function words(l, model, sample) {
   const m = e.claim?.marks ?? {};
   const more = e.pods > 6 ? ` · ${e.pods} pods` : '';
   if (e.deleting) return [e.name, `removing${more}`, ''];
-  if (e.node?.ready) return [e.name, `${m.ready ? `Ready in ${about(m, 'created', 'ready')}${sec(between(m, 'created', 'ready'))}${sample ? ' (sample)' : ''}` : 'Ready'}${more}`, ' done'];
+  if (e.node?.ready) {
+    const node = nodeAfter(model.rows.get(e.key));
+    return [e.name, `Node Ready${node ? ` ${node}` : ''}${m.ready ? ` · Claim Ready ${about(m, 'created', 'ready')}${sec(between(m, 'created', 'ready'))}` : ''}${sample ? ' (sample)' : ''}${more}`, ' done'];
+  }
   return [e.name, m.registered ? 'joined, getting ready' : m.launched ? 'machine made, joining' : 'restoring from the point', ''];
 }
 
@@ -254,7 +259,7 @@ export function caption(text) {
 
 // The big timers of a restore: each counts up to what was measured for that node. With many nodes, the quickest and
 // the slowest are shown.
-export function timers(beat, age, sample) {
+export function timers(beat, age, sample, speed) {
   const box = $('#timers');
   const list = beat?.kind === 'restore' && age >= beat.timers[0].launch ? beat.timers : [];
   const was = box.hidden;
@@ -268,12 +273,17 @@ export function timers(beat, age, sample) {
     rest = list.length - 2;
   }
   replace(box, shown.map((t) => {
-    const done = t.seconds !== null && age >= t.settle;
-    const value = t.seconds !== null ? timerValue(t, age) : Math.max(0, age - t.launch) / 1000;
-    const note = t.seconds === null ? 'restoring, so far' : `claim → Ready${t.src === 'api' ? ', ≈ to the second' : ''}${sample ? ' · SAMPLE' : ''}`;
-    return h('div', { class: `timer${done ? ' done' : ''}${t.seconds === null ? ' open' : ''}`, 'data-id': t.name },
-      h('p', { class: 'big' }, `${t.src === 'api' ? '≈' : ''}${value.toFixed(1)}`, h('span', {}, 's')),
-      h('p', { class: 'who' }, short(t.name)), h('p', { class: 'what' }, note));
+    const value = t.seconds !== null ? timerValue(t, age) : Math.max(0, age - t.from) / 1000;
+    const done = t.seconds !== null && value >= t.seconds;
+    const rough = done && t.src === 'api';
+    // While it counts it is only the time gone by, and says how much faster than it happened.
+    const rate = t.seconds !== null && speed ? ((t.full ?? t.seconds) * 1000 * speed) / (t.settle - t.from) : null;
+    const note = done ? `NodeClaim Ready${rough ? ', ≈ to the second' : ''}${sample ? ' · SAMPLE' : ''}`
+      : `elapsed${rate ? ` · replay at ${rate.toFixed(1)}×` : ''}${sample ? ' · SAMPLE' : ''}`;
+    const node = t.node && value >= t.node.seconds ? `Node Ready ${t.node.src === 'api' ? '≈ ' : ''}${sec(t.node.seconds)}` : '\u00a0';
+    return h('div', { class: `timer${done ? ' done' : ''}`, 'data-id': t.name },
+      h('p', { class: 'big' }, `${rough ? '≈' : ''}${value.toFixed(1)}`, h('span', {}, 's')),
+      h('p', { class: 'who' }, short(t.name)), h('p', { class: 'what' }, note), h('p', { class: 'node-ready' }, node));
   }), rest > 0 && h('p', { class: 'rest', 'data-id': 'rest' }, `and ${rest} more`));
   return was !== box.hidden;
 }
@@ -287,10 +297,10 @@ const range = (list) => {
 
 // The end card holds what the recording measured, and says so when it measured nothing.
 export function ending(summary, sample) {
-  const rows = [['Node Ready', summary.ready, 'after its NodeClaim was made'], ['First pod Running on it', summary.pods, 'after that claim'], ['A pod as its own machine', summary.machines, 'from created to Running']]
+  const rows = [['Node Ready', summary.nodes, 'after its NodeClaim was made'], ['NodeClaim Ready', summary.ready, 'after it was made'], ['First pod Running on it', summary.pods, 'after that claim'], ['A pod as its own machine', summary.machines, 'from created to Running']]
     .filter(([, list]) => list.length);
   replace($('#ending-numbers'), rows.map(([what, list, from]) => h('div', { 'data-id': what },
     h('dt', {}, what), h('dd', {}, h('b', {}, `${list.some((x) => x.src === 'api') ? '≈ ' : ''}${range(list)}`), h('span', {}, `${from}${list.length > 1 ? ` (${list.length} of them)` : ''}`)))),
     rows.length === 0 && h('p', { 'data-id': 'none' }, 'This recording holds no complete restore, so there is no time to report.'));
-  $('#ending-note').textContent = sample ? 'SAMPLE run: these numbers are invented, not measured.' : 'Measured on the cluster this was recorded from.';
+  $('#ending-note').textContent = sample ? 'SAMPLE run: these numbers are invented, not measured.' : 'Measured on the cluster this was recorded from. No booted node was timed in this run, so these show no speed-up over booting.';
 }

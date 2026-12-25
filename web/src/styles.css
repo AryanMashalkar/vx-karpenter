@@ -86,10 +86,11 @@ pre { margin: 10px 0 0; max-height: 230px; overflow: auto; background: #040917; 
 #timing-note { margin-left: auto; font-size: 12px; color: var(--soft); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .launch, .legend .launch::before { --c: #4aa8e8; }
 .register, .legend .register::before { --c: var(--ice); }
+.node, .legend .node::before { --c: #ffe08a; }
 .ready, .legend .ready::before { --c: var(--warm); }
 .pod, .legend .pod::before { --c: var(--route); }
 .legend li::before, .seg { background: var(--c); }
-.row { display: grid; grid-template-columns: 11em 1fr 8.5em 6em; gap: 10px; align-items: center; padding: 1px 0; }
+.row { display: grid; grid-template-columns: 11em 1fr 15em 6em; gap: 10px; align-items: center; padding: 1px 0; }
 .row.gone { opacity: .55; }
 .row-name { background: none; border-color: transparent; padding: 0 4px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .bar { position: relative; height: 11px; background: #101f3e; border-radius: 3px; }
@@ -119,7 +120,9 @@ pre { margin: 10px 0 0; max-height: 230px; overflow: auto; background: #040917; 
   text-align: center; text-shadow: 0 1px 3px #000, 0 2px 18px rgb(0 0 0 / .85); }
 .timer .big { font-size: clamp(44px, 7.4vw, 100px); font-weight: 850; font-stretch: 118%; line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--ice); transition: color .4s; }
 .timer .big span { font-size: .42em; margin-left: .12em; font-weight: 700; }
-.timer.done .big { color: var(--warm); }
+.timer .big { opacity: .55; }
+.timer.done .big { opacity: 1; color: var(--warm); }
+.timer .node-ready { color: var(--text); font-size: 13px; font-weight: 650; }
 .timer .who { font-weight: 700; font-size: 15px; }
 .timer .what, #timers .rest { color: var(--soft); font-size: 13px; }
 #timers .rest { align-self: center; }
@@ -213,7 +216,7 @@ body:not(.replaying).cine:not(.board) #timeline { display: none; }
   #timers { top: 62px; gap: 6px 26px; }
   .timer .big { font-size: 46px; }
   .timer .who { font-size: 13px; }
-  .timer .what, #timers .rest { font-size: 11px; }
+  .timer .what, .timer .node-ready, #timers .rest { font-size: 11px; }
   #title { justify-content: flex-end; padding: 0 20px 28px; gap: 12px; background: linear-gradient(rgb(3 8 22 / 0) 25%, rgb(3 8 22 / .96) 62%); overflow: auto; }
   #title h2 { font-size: 40px; }
   #title p { font-size: 15px; }

@@ -160,8 +160,8 @@ cd web && npm ci && node build.mjs --data ../run.jsonl                      # di
 The recording committed here is a **sample: invented, not measured**, and the page says so wherever it shows it. A
 recording holds pods' names, events and whatever logs and command output were read meanwhile: look before sharing.
 
-What the times are: from the NodeClaim's creation to each of its conditions, as the console saw them by reading the
-cluster twice a second; for what existed before it started, the API's own times, to the second (marked `≈`). The flight,
+What the times are: from the NodeClaim's creation to each of its conditions, and to its Node being Ready (earlier than
+the claim's own Ready), as the console saw them by reading the cluster twice a second; for what existed before it started, the API's own times, to the second (marked `≈`). The flight,
 the thaw and the lights along Services are illustration, not measurement.
 
 **Safety.** It listens on loopback only unless told `-allow-remote`; everything under `/api/` needs a random token made
