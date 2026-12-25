@@ -1,0 +1,17 @@
+{
+  "name": "vx-console-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "sample": "node sample/make-sample.mjs",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "5.3.1",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

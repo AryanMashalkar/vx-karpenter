@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed dist/index.html dist/app.js dist/app.css
+//go:embed dist/index.html dist/app.js dist/app.css dist/replay.jsonl
 var dist embed.FS
 
 // Files gives the page's files.

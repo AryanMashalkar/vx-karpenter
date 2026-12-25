@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>vx-console · nodes restored from a point</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 0l5 6-1 8-4 2-4-2-1-8z' fill='%238fe6ff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<canvas id="world" aria-label="A 3D view of the cluster. Everything in it is also listed in the panel of nodes and pods."></canvas>
+<div id="labels" aria-hidden="true"></div>
+<div class="bars" aria-hidden="true"></div>
+
+<header id="top">
+  <h1>vx-console</h1>
+  <p id="mode" role="status"></p>
+  <p id="problems" role="status"></p>
+  <div class="controls">
+    <div class="stepper" role="group" aria-label="Demo deployment replicas">
+      <button id="down" title="Scale down (-)" aria-label="Scale down">−</button>
+      <output id="replicas">0</output><span>pods</span>
+      <button id="up" title="Scale up (+)" aria-label="Scale up">+</button>
+    </div>
+    <button id="machine" title="Run a pod as a virtax machine (M)">New machine</button>
+    <button id="tour" aria-pressed="false" title="Directed tour (T)">Tour</button>
+    <button id="director" aria-pressed="true" title="Camera follows events (C)">Camera</button>
+    <button id="board" aria-pressed="false" title="Flat board (V)">Board</button>
+    <button id="help-button" title="Keys (?)">Keys</button>
+  </div>
+</header>
+
+<nav id="roster" aria-label="Nodes, pods and services"><div id="roster-body"></div></nav>
+
+<aside id="detail" hidden aria-labelledby="detail-title">
+  <div class="detail-head"><h2 id="detail-title"></h2><button id="close">Close</button></div>
+  <div id="detail-facts"></div>
+  <div id="detail-pod" hidden>
+    <div class="buttons"><button id="logs">Read logs</button><button id="delete">Delete pod</button></div>
+    <form id="exec"><label for="command">Run a command in it</label>
+      <div class="line"><input type="text" id="command" autocomplete="off" spellcheck="false" placeholder="uname -a" maxlength="1000"><button>Run</button></div></form>
+    <p id="replay-note" class="hint" hidden>This is a replay: actions are off. Output below is what was recorded.</p>
+    <pre id="output" tabindex="0" aria-label="Command output and logs" hidden></pre>
+  </div>
+</aside>
+
+<p id="caption" role="status" aria-live="polite"></p>
+
+<footer id="timeline">
+  <div id="player" hidden>
+    <button id="play" aria-pressed="false">Play</button>
+    <input type="range" id="scrub" min="0" value="0" step="100" aria-label="Position in the recording">
+    <output id="clock"></output>
+    <button id="speed" aria-label="Playback speed">1×</button>
+    <label class="file">Open recording<input type="file" id="open" accept=".jsonl"></label>
+  </div>
+  <div class="timeline-head">
+    <h2>Restores</h2>
+    <ul class="legend"><li class="launch">machine made</li><li class="register">joined</li><li class="ready">Ready</li><li class="pod">first pod</li></ul>
+    <p id="timing-note"></p>
+  </div>
+  <div id="restores"></div>
+</footer>
+
+<div id="title" hidden>
+  <h2>Restored,<br>not booted</h2>
+  <p>A Kubernetes node that has joined once is captured as a virtax point. New nodes carry on from that moment.</p>
+  <p id="title-note"></p>
+  <button id="begin">Play the tour</button>
+</div>
+
+<div id="help" hidden role="dialog" aria-label="Keys">
+  <h2>Keys</h2>
+  <dl>
+    <dt>↑ ↓</dt><dd>choose a node, pod or service</dd><dt>Esc</dt><dd>let go</dd><dt>+ −</dt><dd>scale the demo</dd><dt>M</dt><dd>new pod machine</dd>
+    <dt>L</dt><dd>logs of the chosen pod</dd><dt>E</dt><dd>type a command</dd><dt>X X</dt><dd>delete the chosen pod</dd><dt>T</dt><dd>tour</dd>
+    <dt>C</dt><dd>camera follows events</dd><dt>V</dt><dd>flat board</dd><dt>Space</dt><dd>pause the replay</dd>
+  </dl>
+  <button id="close-help">Close</button>
+</div>
+
+<p id="toast" role="alert" hidden></p>
+<script src="app.js" type="module"></script>
+</body>
+</html>
