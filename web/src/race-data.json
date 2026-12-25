@@ -1,31 +1,37 @@
 {
-  "source": "results/fork-2026-12-25.txt",
-  "run": "51770502005",
+  "source": "results/fork-2026-12-25-run51779916678.txt",
+  "run": "51779916678",
   "date": "25 December 2026",
-  "host": "one-server virtax cluster on a runner with 8 GB of memory",
-  "coldStart": 55.51,
-  "pointAfter": 4.02,
-  "forkedReady": [
-    1.61,
-    1.63,
-    1.96
-  ],
+  "single": {
+    "cold": {
+      "median": 55.58,
+      "runs": 3
+    },
+    "forked": {
+      "median": 1.65,
+      "runs": 3
+    }
+  },
   "warm": {
     "replicas": 4,
-    "seconds": 2.24,
-    "mib": 71,
-    "mibEach": 18
+    "seconds": 3.12,
+    "mib": 79,
+    "mibEach": 20
   },
   "cold": {
     "replicas": 4,
-    "seconds": 220.69,
-    "mib": 1542,
-    "mibEach": 386
+    "seconds": 219.47,
+    "mib": 1550,
+    "mibEach": 387
   },
   "sleep": {
     "after": 20,
-    "answered": 1.08,
-    "next": 1.04,
-    "running": 316
+    "answered": 1.06,
+    "next": 0.01,
+    "running": 352
+  },
+  "awake": {
+    "median": 0.01,
+    "requests": 5
   }
 }

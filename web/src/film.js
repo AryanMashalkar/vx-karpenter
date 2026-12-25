@@ -175,7 +175,7 @@ export function compose(entries) {
   const points = entries[0]?.data?.state?.points ?? [];
   let i = 0;
   if (entries.length) i = 1;
-  if (points.length) add(beat('intro', INTRO, { caption: 'This is a point: one node’s memory and disks, captured once. Nodes are restored from it.' }));
+  if (points.length) add(beat('intro', INTRO, { caption: 'Second part, a separate run. This point is one node’s memory and disks, captured once.' }));
 
   while (i < entries.length) {
     const events = happened[i];

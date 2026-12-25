@@ -1,0 +1,42 @@
+# Printed by e2e/fork.sh, GitHub Actions run 51779916678, 25 December 2026, commit 642e648. Every part before PetClinic PASSED; PetClinic's comparison failed on a bug in the script (unquoted glob).
+cold start: the first replica Ready after 55.34 s
+point of warm-664bb7ff96-vx8qq ready 4.16 s after it was seen Ready
+forked replica warm-664bb7ff96-4thpd Ready 1.66 s after the scale
+forked replica warm-664bb7ff96-6q889 Ready 1.66 s after the scale
+forked replica warm-664bb7ff96-7wznj Ready 1.67 s after the scale
+source  warm-664bb7ff96-vx8qq 10.64.0.3 {"started":"2026-12-25T11:58:21.511276445Z","warmSeconds":50.845495001,"born":"a6bdaa34259ffb48","fresh":"fb4751feef630e27","hostname":"default-warm-664bb7ff96-vx8qq-4b1e5c48","addresses":["10.64.0.3"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-664bb7ff96-6q889 10.64.0.5 {"started":"2026-12-25T11:58:21.511276445Z","warmSeconds":50.845495001,"born":"a6bdaa34259ffb48","fresh":"a02c079aa41a957c","hostname":"default-warm-664bb7ff96-6q889-ef5b4e9a","addresses":["10.64.0.5"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-664bb7ff96-4thpd 10.64.0.4 {"started":"2026-12-25T11:58:21.511276445Z","warmSeconds":50.845495001,"born":"a6bdaa34259ffb48","fresh":"8978358712b482d6","hostname":"default-warm-664bb7ff96-4thpd-bc7a72fe","addresses":["10.64.0.4"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-664bb7ff96-7wznj 10.64.0.6 {"started":"2026-12-25T11:58:21.511276445Z","warmSeconds":50.845495001,"born":"a6bdaa34259ffb48","fresh":"7ccfef6b56f5241f","hostname":"default-warm-664bb7ff96-7wznj-b61324b1","addresses":["10.64.0.6"],"documents":40000,"terms":50000,"nearest":12909}
+3 copies answered with the source's start time, born number and warm-up of 50.845495001 s; the 4 replicas have distinct addresses, host names and fresh numbers
+a copy resolves Services through the mesh
+burst of 4 replicas; each may use 768 MiB, the host has 3444 of 7931 MiB available
+warm burst: 4 more replicas all Ready 3.12 s after the scale
+warm burst: host memory available fell by 79 MiB, 20 MiB a replica
+warm burst: virtax-vmm processes 4 -> 8, their Pss 1739 -> 1803 MiB, Rss 2255 -> 2414 MiB
+the point was removed with its template's last pod
+cold burst: 4 more replicas all Ready 219.47 s after the scale
+cold burst: host memory available fell by 1550 MiB, 387 MiB a replica
+cold burst: virtax-vmm processes 4 -> 8, their Pss 1758 -> 3241 MiB, Rss 2278 -> 3844 MiB
+the same 4 replicas took 79 MiB of the host's memory forked and 1550 MiB cold (the first replica of each, and the point, not counted)
+point cost: host disk used grew by 122 MiB, memory available fell by 11 MiB (one cold replica of 768 MiB, captured with vx machine capture; read from the host)
+run 1: one replica cold in 55.99 s, one forked in 1.65 s
+run 2: one replica cold in 55.58 s, one forked in 1.71 s
+run 3: one replica cold in 55.38 s, one forked in 1.63 s
+single replica, cold: median 55.58 s, range 55.38 to 55.99 s over 3 runs (55.99 55.58 55.38)
+single replica, forked: median 1.65 s, range 1.63 to 1.71 s over 3 runs (1.65 1.71 1.63)
+awake: median 0.01 s, range 0.01 to 0.01 s over 5 requests (0.01 0.01 0.01 0.01 0.01), answered by sleepy-b6677d65d-sg6wg
+sleepy-b6677d65d-sg6wg hibernated 23.63 s after it was last asked (asleep after 20 s idle); virtax: hibernated 
+asleep: 4 virtax-vmm processes on the host
+15 s later: still hibernated, the pod Ready and among the Service's endpoints
+request to the sleeping Service answered in 1.06 s by sleepy-b6677d65d-sg6wg: {"started":"2026-12-25T12:13:17.396109631Z","warmSeconds":52.03257873,"born":"c4d52dd77ad10b7c","fresh":"1e4d92f871b3e84f","hostname":"default-sleepy-b6677d65d-sg6wg-c24aaece","addresses":["10.64.0.3"],"documents":40000,"te
+after the request virtax has it: running 
+sleepy-b6677d65d-sg6wg running 352ms after it was asked for
+the next request answered in 0.01 s by sleepy-b6677d65d-sg6wg
+sleepy-b6677d65d-sg6wg was woken when its sleep annotation was removed
+the pod deleted while asleep is gone with its machine
+PASSED
+petclinic: cold replica Ready after 37.52 s (one run)
+petclinic: forked replica Ready after 2.14 s (one run)
+FAILED: petclinic-7f6d7d8cdf-85686 answers otherwise than petclinic-7f6d7d8cdf-6dtkh: 
+REAL APP FAILED (the results above do not depend on it)

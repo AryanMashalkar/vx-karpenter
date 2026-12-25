@@ -146,6 +146,15 @@ resolves() { grep -Eq 'Address:? +10\.43\.0\.1$' <<<"$(kubectl exec "$fork" -- n
 until_ok 90 resolves || fail "$fork cannot resolve a Service: $(kubectl exec "$fork" -- cat /etc/resolv.conf)"
 say "a copy resolves Services through the mesh"
 
+# Whoever may create pods cannot write the ReplicaSet in as a pod's owner and so be given a replica's memory
+# (deploy/install.yaml's admission policy). Tried as the cluster's admin, with a replica's own labels and owner; a dry
+# run goes through admission and makes nothing.
+forged=$(kubectl get pod "$source" -o json | jq '{apiVersion, kind, spec,
+  metadata: {name: "forged", labels: .metadata.labels, annotations: .metadata.annotations, ownerReferences: .metadata.ownerReferences}}')
+refused=$(kubectl create --dry-run=server -f - <<<"$forged" 2>&1) && fail "a forged pod was accepted: $refused"
+[[ $refused == *"ValidatingAdmissionPolicy 'vx-karpenter-fork'"* ]] || fail "the forged pod was refused for another reason: $refused"
+say "a forged pod that names warm's ReplicaSet as its owner is refused by the API server"
+
 # --- Burst. As many replicas as the host's memory safely holds, were they all to start cold: forked, then cold, and
 # the host's memory read before and after each. Both count what N replicas add to one that already runs.
 kib_available() {
@@ -168,8 +177,14 @@ mib() { awk -v k="$1" 'BEGIN{printf "%.0f", k/1024}'; }
 ask_all() { # app
   for p in $(ready_pods "$1"); do until_ok 30 report "$p" || fail "$p does not answer"; done
 }
+# 200 queries of the index, one after another, from another machine of the network.
+load() { # pod
+  vx machine exec "$SERVER" -- sh -c 'i=0; while [ $i -lt 200 ]; do wget -qO /dev/null -T 30 "$0" || exit 1; i=$((i+1)); done' \
+    "http://$(address "$1"):8080/?search"
+}
 burst() { # app: scales it from 1 to 1+N, and says how long it took and what memory it took
-  local a0 a1 n0 p0 r0 n1 p1 r1
+  local a0 a1 a2 n0 p0 r0 n1 p1 r1 old p
+  old=$(ready_pods "$1")
   a0=$(kib_available)
   read -r n0 p0 r0 <<<"$(vmms)"
   t=$(now)
@@ -182,6 +197,10 @@ burst() { # app: scales it from 1 to 1+N, and says how long it took and what mem
   say "$1 burst: host memory available fell by $(mib $((a0 - a1))) MiB, $(mib $(((a0 - a1) / N))) MiB a replica"
   say "$1 burst: virtax-vmm processes $n0 -> $n1, their Pss $(mib "$p0") -> $(mib "$p1") MiB, Rss $(mib "$r0") -> $(mib "$r1") MiB"
   used=$((a0 - a1))
+  # And once the new replicas have done some work: the memory a copy writes to is no longer shared.
+  for p in $(ready_pods "$1" | grep -vxF "$old"); do load "$p" || fail "$p does not answer under load"; done
+  a2=$(kib_available)
+  say "$1 burst: after load (200 requests to each of the $N new replicas): host memory available is down $(mib $((a0 - a2))) MiB from before the burst, $(mib $(((a0 - a2) / N))) MiB a replica"
 }
 
 kubectl scale deployment warm --replicas 1 >/dev/null

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>vx-console · nodes restored from a point</title>
+<title>vx-console · forked, not restarted</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 0l5 6-1 8-4 2-4-2-1-8z' fill='%238fe6ff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 </head>
@@ -78,11 +78,11 @@
 </footer>
 
 <div id="title" hidden>
-  <h2>Restored,<br>not booted</h2>
-  <p>A Kubernetes node that has joined once is captured as a virtax point. New nodes carry on from that moment.</p>
+  <h2>Forked,<br>not restarted</h2>
+  <p>A warmed-up pod is captured once as a virtax point. Its next replicas carry on from that moment instead of starting up again.</p>
   <p id="title-note"></p>
-  <button id="begin">Play the tour</button>
-  <p class="hint">It opens with a 25-second race, cold replicas against forked ones, measured in a run of its own.</p>
+  <button id="begin">Play</button>
+  <p class="hint">Under a minute: one replica cold against one forked, measured on a real cluster.</p>
 </div>
 
 <div id="help" hidden role="dialog" aria-label="Keys">

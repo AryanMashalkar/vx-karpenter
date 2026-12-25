@@ -1,4 +1,4 @@
-// The opening act: cold replicas against forked ones, then their memory, then a sleeping one woken. It has a canvas
+// The opening act: cold replicas against forked ones, their memory, and a sleeping one woken. It has a canvas
 // and words of its own over the page; race-story.js says what is shown when. The flight, the warming glow and the
 // request's light are illustration; the numbers are from race-data.json, made from the results file.
 import * as THREE from 'three';
@@ -138,8 +138,9 @@ function createStage(canvas, reduced) {
   }
 
   const laneX = () => (tall ? 3.5 : 7.4);
-  // Where the ith pod of a lane stands: two by two.
-  const slot = (side, i) => V(side * laneX() + ((i % 2) - 0.5) * (tall ? 3.1 : 3.9), 2.15, i < 2 ? 1.6 : -2.6);
+  // Where the ith pod of a lane stands: alone in the middle of it, or two by two.
+  const slot = (side, i, of) => (of === 1 ? V(side * laneX(), 2.15, -0.4)
+    : V(side * laneX() + ((i % 2) - 0.5) * (tall ? 3.1 : 3.9), 2.15, i < 2 ? 1.6 : -2.6));
   const home = () => V(laneX(), tall ? 5.2 : 1.9, tall ? -9.5 : -8.5);
 
   function draw(p, at, size, warmth, progress, ready, since, clock) {
@@ -171,41 +172,42 @@ function createStage(canvas, reduced) {
   const hide = (p) => { for (const x of [p.m, p.ring, p.track, p.fill, p.wave]) x.visible = false; };
   const show = (p) => { p.m.visible = true; };
 
-  function racing(f, a, clock) {
+  function racing(f, clock) {
+    const big = f.replicas === 1 ? 1.5 : 1;
     const sway = reduced ? 0 : Math.sin(f.t * 0.16) * 0.06;
     if (tall) look(7.1, 9, V(0, 2.4, -3), 0.5, 0.09, sway);
     else look(13.8, short ? 7 : 7.6, V(0, 2.4, -3), 0.3, short ? 0.04 : 0.1, sway);
     crystal.visible = true;
     crystal.position.copy(home());
-    crystal.userData.set(1, clamp(1 - Math.abs(f.t - a.scale) * 2));
-    cold.forEach((p, i) => {
+    crystal.userData.set(1, clamp(1 - Math.abs(f.local - f.scaleAt) * 2));
+    cold.slice(0, f.replicas).forEach((p, i) => {
       show(p);
-      const inn = ease(clamp((f.t - 0.3 - i * 0.12) / 0.7));
+      const inn = ease(clamp((f.local - 0.3 - i * 0.12) / 0.7));
       // The cold ones appear at the scale, as dark machines that have everything still to load.
-      draw(p, slot(-1, i), inn * (f.t < a.scale ? 0.8 : 1), 0, f.cold.progress, f.cold.ready, f.t - a.coldReady, clock);
+      draw(p, slot(-1, i, f.replicas), big * inn * (f.local < f.scaleAt ? 0.8 : 1), 0, f.cold.progress, f.cold.ready, f.local - f.readyAt, clock);
       p.m.userData.spin(f.cold.ready || reduced ? 0.016 : 0.005);
     });
     const from = home().add(V(0, 2.2, 0.5));
-    forked.forEach((p, i) => {
-      const to = slot(1, i);
-      const u = f.t < a.scale ? 0 : reduced ? 1 : ease(clamp(f.forked.progress * (1.12 + i * 0.05) - i * 0.04));
+    forked.slice(0, f.replicas).forEach((p, i) => {
+      const to = slot(1, i, f.replicas);
+      const u = f.local < f.scaleAt ? 0 : reduced ? 1 : ease(clamp(f.forked.progress * (1.12 + i * 0.05) - i * 0.04));
       const curve = new THREE.QuadraticBezierCurve3(from, from.clone().lerp(to, 0.4).add(V(0, 5.5, 3)), to);
       const out = f.forked.ready ? 1 : u;
       const at = curve.getPoint(out);
-      if (f.t >= a.scale) { show(p); draw(p, at, 0.35 + 0.65 * out, 1, 0, f.forked.ready, f.t - a.scale - data.warm.seconds, clock); } else hide(p);
+      if (f.local >= f.scaleAt) { show(p); draw(p, at, big * (0.35 + 0.65 * out), 1, 0, f.forked.ready, f.local - f.scaleAt - f.took, clock); } else hide(p);
       if (f.forked.ready) p.ring.visible = false;
-      p.track.visible = f.t >= a.scale;
+      p.track.visible = f.local >= f.scaleAt;
       p.track.position.set(to.x, 0.05, to.z);
       p.m.userData.spin(0.016);
       const trail = trails[i];
-      trail.visible = !reduced && f.t >= a.scale && f.t < a.scale + data.warm.seconds + 0.5;
+      trail.visible = !reduced && f.local >= f.scaleAt && f.local < f.scaleAt + f.took + 0.5;
       const points = trail.geometry.attributes.position;
       for (let k = 0; k < points.count; k++) {
         const v = curve.getPoint(clamp(out - (k / points.count) * 0.45));
         points.setXYZ(k, v.x, v.y, v.z);
       }
       points.needsUpdate = true;
-      trail.material.opacity = 0.85 * clamp(1 - (f.t - a.scale - data.warm.seconds) * 2);
+      trail.material.opacity = 0.85 * clamp(1 - (f.local - f.scaleAt - f.took) * 2);
     });
   }
 
@@ -280,10 +282,10 @@ function createStage(canvas, reduced) {
     }
     for (const p of [...cold, ...forked, sleeper]) hide(p);
     for (const x of [crystal, caller, packet, wire, halo, coldPile.object, warmPile.object, ...trails]) x.visible = false;
-    divider.visible = f.act === 'race' || f.act === 'memory';
-    if (f.act === 'race') racing(f, a, clock);
-    else if (f.act === 'memory') remembering(f, a);
-    else sleeping(f.act === 'next' ? frameAt(data, a.end - 0.01) : f, a, clock);
+    divider.visible = f.act !== 'sleep';
+    if (f.act === 'memory') remembering(f, a);
+    else if (f.act === 'sleep') sleeping(f, a, clock);
+    else racing(f, clock);
     composer.render();
   }
 
@@ -318,7 +320,7 @@ const figure = (el, value, unit) => {
   el.replaceChildren(value, ...(unit ? [h('span', {}, unit)] : []));
 };
 
-export function createRace({ reduced = false, next = false, onEnd, onSkip }) {
+export function createRace({ reduced = false, onTour, onClose }) {
   const canvas = h('canvas', { 'aria-hidden': true });
   const left = lane('left', 'Cold start');
   const right = lane('right', 'Forked');
@@ -326,18 +328,15 @@ export function createRace({ reduced = false, next = false, onEnd, onSkip }) {
   const speed = h('p', { class: 'r-speed' });
   const caption = h('p', { class: 'r-caption', role: 'status' });
   const note = h('p', { class: 'r-note' });
-  const skip = h('button', { class: 'r-skip', onclick: () => onSkip() }, next ? 'Skip to the recorded tour' : 'Skip');
-  const again = h('button', { onclick: () => seek(0) }, 'Watch the race again');
-  const onward = h('button', { class: 'r-primary', onclick: () => onSkip() }, 'Continue to the recorded tour');
-  const buttons = h('div', { class: 'r-buttons', hidden: true }, again, onward);
-  const card = h('div', { class: 'r-card', hidden: true },
-    h('h3', {}, 'Next: the recorded tour'),
-    h('p', {}, 'A separate run, recorded from a real cluster: Karpenter nodes restored from a point, and pods as machines.'));
-  const run = h('p', { class: 'r-run' },
-    h('b', {}, `Measured · run ${data.run} · ${data.date}`),
-    h('span', {}, ` one-server virtax on a GitHub runner, 8 GB · ${data.warm.replicas} replicas · demo app`));
+  const skip = h('button', { class: 'r-skip', onclick: () => finish() }, 'Skip');
+  const again = h('button', { onclick: () => seek(0) }, 'Watch again');
+  const look = h('button', { class: 'r-primary', onclick: () => onClose() }, 'Look around');
+  const tour = h('button', { onclick: () => onTour() }, 'Second part: a recorded console tour');
+  const buttons = h('div', { class: 'r-buttons', hidden: true }, again, look, tour);
+  const what = h('span', {});
+  const run = h('p', { class: 'r-run' }, h('b', {}, `Measured · run ${data.run} · ${data.date}`), what);
   const root = h('section', { id: 'race', 'aria-label': 'Cold starts against forked replicas' },
-    canvas, run, left.el, right.el, middle.el, speed, h('div', { class: 'r-words' }, caption, note, buttons), skip, card);
+    canvas, run, left.el, right.el, middle.el, speed, h('div', { class: 'r-words' }, caption, note, buttons), skip);
   document.body.append(root);
 
   let stage = null;
@@ -345,19 +344,19 @@ export function createRace({ reduced = false, next = false, onEnd, onSkip }) {
   let t = 0;
   let clock = 0;
   let paused = false;
-  let ended = false;
-  const times = () => acts(data, { next });
+  const times = () => acts(data);
 
   function words(f) {
     root.dataset.act = f.act;
-    left.el.hidden = right.el.hidden = !(f.act === 'race' || f.act === 'memory');
+    left.el.hidden = right.el.hidden = f.act === 'sleep';
     middle.el.hidden = f.act !== 'sleep';
-    card.hidden = f.act !== 'next';
-    if (f.act === 'race') {
+    set(what, ` one-server virtax on a GitHub runner, 8 GB · ${f.act === 'app' ? 'Spring PetClinic REST' : 'demo app'}`);
+    if (f.act !== 'sleep' && f.act !== 'memory') {
       for (const [l, x, name] of [[left, f.cold, 'Cold start'], [right, f.forked, 'Forked']]) {
         set(l.title, name);
         figure(l.big, x.seconds.toFixed(x.ready ? 2 : 1), 's');
-        set(l.sub, x.ready ? `${f.replicas} of ${f.replicas} Ready` : `0 of ${f.replicas} Ready · ${l === left ? 'warming up' : 'restoring'}`);
+        const doing = l === left ? 'warming up' : 'restoring';
+        set(l.sub, f.replicas === 1 ? (x.ready ? 'Ready' : doing) : x.ready ? `${f.replicas} of ${f.replicas} Ready` : `0 of ${f.replicas} Ready · ${doing}`);
         l.el.classList.toggle('done', x.ready);
       }
     } else if (f.act === 'memory') {
@@ -378,23 +377,21 @@ export function createRace({ reduced = false, next = false, onEnd, onSkip }) {
     speed.classList.toggle('fast', f.speed === FAST);
     set(caption, f.caption);
     set(note, f.note);
-    const stop = !next && f.done;
-    buttons.hidden = !stop;
-    skip.hidden = stop;
-    root.classList.toggle('over', stop);
+    buttons.hidden = !f.done;
+    skip.hidden = f.done;
+    root.classList.toggle('over', f.done);
   }
 
   function render(elapsed) {
-    const f = frameAt(data, t, { next });
+    const f = frameAt(data, t);
     words(f);
     stage?.frame(f, times(), clock, elapsed);
-    if (f.done && !ended) { ended = true; onEnd?.(); }
   }
   function seek(to) {
     t = to;
-    ended = false;
     render(0);
   }
+  const finish = () => seek(times().duration);
   const resize = () => stage?.resize();
   addEventListener('resize', resize);
   seek(0);
@@ -408,7 +405,8 @@ export function createRace({ reduced = false, next = false, onEnd, onSkip }) {
     seek(to) { paused = true; seek(to); },
     play() { paused = false; },
     pause() { paused = !paused; },
-    skip() { onSkip(); },
+    // Once to the end of the race, and again to put it away.
+    skip() { if (t < times().duration) finish(); else onClose(); },
     times,
     destroy() {
       removeEventListener('resize', resize);

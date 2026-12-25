@@ -12,7 +12,7 @@ import raceData from './race-data.json';
 import { createRace } from './race.js';
 
 const params = new URLSearchParams(location.search);
-// ?race is the opening act alone, then the recorded tour if it is asked for.
+// ?race goes straight to the race. The recorded tour is its second part, played only if asked for.
 const replay = params.has('replay') || params.has('race') || Boolean(window.__VX_RECORDING__);
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const phone = window.matchMedia('(max-width: 900px), (max-height: 500px)');
@@ -191,8 +191,8 @@ function load(text) {
   badge.textContent = sample ? 'SAMPLE replay · invented data' : `Replay · recorded ${header.recordedAt?.slice(0, 16).replace('T', ' ') ?? ''} UTC`;
   badge.className = sample ? 'sample' : 'replayed';
   $('#title-note').textContent = sample
-    ? 'What follows is a SAMPLE: an invented run that shows what the console does. None of its numbers was measured.'
-    : 'What follows was recorded from a real cluster. Long waits are shortened; the times shown are the recorded ones.';
+    ? 'The optional second part is a SAMPLE: an invented run that shows what the console does. None of its numbers was measured.'
+    : 'The optional second part is a recording of the console on a real cluster. Long waits are shortened; the times shown are the recorded ones.';
   seek(0);
 }
 
@@ -265,29 +265,29 @@ function showTitle(on) {
   layout();
 }
 
-// ---- the race that opens the tour
+// ---- the race that opens the replay
 
 let race = null;
-function endRace() {
+function endRace(then) {
   if (!race) return;
   race.destroy();
   race = null;
   document.body.classList.remove('racing');
   showTitle(false);
-  tour(true);
+  tour(then);
 }
-// With next, the recorded tour follows by itself; without it the race holds its last frame.
-function startRace(next) {
+// It holds its last frame, on forking, until something is chosen.
+function startRace() {
   race?.destroy();
   play(false);
   showTitle(false);
   document.body.classList.add('racing');
-  race = createRace({ reduced, next, onEnd: next ? () => setTimeout(endRace) : undefined, onSkip: endRace });
+  race = createRace({ reduced, onTour: () => endRace(true), onClose: () => endRace(false) });
 }
 
 function begin() {
   seek(0);
-  startRace(true);
+  startRace();
 }
 
 // ---- keyboard
@@ -399,7 +399,7 @@ if (replay) {
   });
   try {
     load(window.__VX_RECORDING__ ?? await (await fetch('replay.jsonl')).text());
-    if (params.has('race')) startRace(false);
+    if (params.has('race')) startRace();
     else showTitle(true);
   } catch (error) {
     toast(`The recording could not be read: ${error.message}`);

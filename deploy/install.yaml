@@ -57,6 +57,57 @@ metadata: {name: vx-kubelet, namespace: vx-system}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vx-kubelet}
 subjects: [{kind: ServiceAccount, name: vx-kubelet, namespace: vx-system}]
 ---
+# Forking gives a new pod a copy of a warm replica's memory, secrets included. So a pod asking for it may be made only
+# by the ReplicaSet controller, not written by whoever may create pods. An annotated pod is let through only when its
+# controller is something other than a ReplicaSet (vx-kubelet never forks those); one with no controller at all is
+# refused too, as a ReplicaSet would adopt it. The two names are the controller's on k3s (with and without
+# --use-service-account-credentials); on a cluster where it has another, Deployments that ask to be forked get no pods.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: vx-karpenter-fork}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        # The subresources too: annotations can be written through some of them.
+        resources: [pods, pods/status, pods/ephemeralcontainers, pods/resize]
+  variables:
+    - name: exposed
+      expression: >-
+        has(object.metadata.annotations) && 'vx-karpenter.dev/fork' in object.metadata.annotations &&
+        object.metadata.annotations['vx-karpenter.dev/fork'] == 'true' &&
+        !(has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(r,
+        has(r.controller) && r.controller && r.kind != 'ReplicaSet'))
+    # It was so already, and nothing has been added to its owners (the garbage collector may take them away).
+    - name: unchanged
+      expression: >-
+        request.operation == 'UPDATE' &&
+        has(oldObject.metadata.annotations) && 'vx-karpenter.dev/fork' in oldObject.metadata.annotations &&
+        oldObject.metadata.annotations['vx-karpenter.dev/fork'] == 'true' &&
+        !(has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(r,
+        has(r.controller) && r.controller && r.kind != 'ReplicaSet')) &&
+        (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences.all(r,
+        has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(o,
+        o.uid == r.uid && o.kind == r.kind)))
+  validations:
+    - expression: >-
+        !variables.exposed || variables.unchanged || request.userInfo.username in
+        ['system:serviceaccount:kube-system:replicaset-controller', 'system:kube-controller-manager']
+      message: >-
+        only the ReplicaSet controller may make a pod annotated vx-karpenter.dev/fork: such a pod is given a copy of a
+        replica's memory
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: vx-karpenter-fork}
+spec:
+  policyName: vx-karpenter-fork
+  validationActions: [Deny]
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: vx-kubelet, namespace: vx-system}

@@ -4,7 +4,7 @@
 //
 // GET / says when this program started and how long it warmed up, which a copy of its memory keeps; a number drawn
 // when it started, which a copy keeps too; and a number drawn now, the host name and the addresses, which are the
-// copy's own.
+// copy's own. GET /?search also queries the index again, which reads all of it.
 package main
 
 import (
@@ -152,6 +152,8 @@ type warm struct {
 	nearest int
 }
 
+func fixedQuery() []uint32 { return []uint32{word(7, 0), word(7, 1), word(7, 2)} }
+
 func (a *app) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	w := a.ready.Load()
 	if w == nil {
@@ -163,9 +165,14 @@ func (a *app) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hostname, _ := os.Hostname()
+	// ?search is a query of the index, which reads all of it: what the test loads the replicas with.
+	nearest := w.nearest
+	if r.URL.Query().Has("search") {
+		nearest = w.ix.search(fixedQuery(), rounds)
+	}
 	rw.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(rw).Encode(Report{Started: a.started, WarmSeconds: w.seconds, Born: a.born, Fresh: random(),
-		Hostname: hostname, Addresses: addresses(), Documents: w.ix.docs, Terms: len(w.ix.postings), Nearest: w.nearest})
+		Hostname: hostname, Addresses: addresses(), Documents: w.ix.docs, Terms: len(w.ix.postings), Nearest: nearest})
 }
 
 func setting(name string, otherwise int) int {
@@ -189,7 +196,7 @@ func main() {
 			log.Printf("indexed %d of %d", done, docs)
 		}
 	})
-	w := &warm{ix: ix, nearest: ix.search([]uint32{word(7, 0), word(7, 1), word(7, 2)}, rounds)}
+	w := &warm{ix: ix, nearest: ix.search(fixedQuery(), rounds)}
 	w.seconds = time.Since(a.started).Seconds()
 	a.ready.Store(w)
 	log.Printf("warm after %.1f s", w.seconds)

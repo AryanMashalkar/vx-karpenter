@@ -257,7 +257,6 @@ body:not(.replaying).cine:not(.board) #timeline { display: none; }
 .racing #top, .racing #labels, .racing #roster, .racing #detail, .racing #timeline, .racing #title, .racing #ending, .racing #caption, .racing #timers, .racing .bars { visibility: hidden; }
 #race::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 46%; background: linear-gradient(rgb(3 8 22 / .9), rgb(3 8 22 / .55) 45%, rgb(3 8 22 / 0)); z-index: 1; pointer-events: none; }
 #race > :not(canvas) { z-index: 2; }
-#race > .r-card { z-index: 3; }
 .r-run { position: absolute; top: 14px; left: 16px; right: 16px; font-size: 13px; color: var(--soft); text-wrap: balance; }
 .r-run b { color: var(--text); font-weight: 700; }
 .r-lane { position: absolute; top: 9%; width: 50%; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 0 8px; }
@@ -280,9 +279,6 @@ body:not(.replaying).cine:not(.board) #timeline { display: none; }
 .r-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 4px; }
 .r-buttons button { text-shadow: none; padding: 9px 18px; }
 #race .r-primary { background: var(--ice); border-color: var(--ice); color: #041526; font-weight: 750; }
-.r-card { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; background: rgb(3 8 22 / .9); animation: rise .5s both; }
-.r-card h3 { font-size: clamp(30px, 5vw, 64px); font-stretch: 122%; font-weight: 850; line-height: 1.05; }
-.r-card p { font-size: clamp(15px, 1.6vw, 20px); color: var(--soft); max-width: 36em; text-wrap: balance; }
 @media (min-width: 901px) { .r-run { right: 200px; left: 200px; } }
 @media (max-width: 900px) {
   .r-run { top: 62px; font-size: 11.5px; }
