@@ -420,7 +420,10 @@ YAML
   until_ok 30 forked_one "$copy" || fail "$copy was not restored from the point"
   vets() { vx machine exec "$SERVER" -- wget -qO- -T 10 "http://$(address "$1"):9966/petclinic/api/vets"; }
   until_ok 60 vets "$copy" || fail "$copy does not answer"
-  a=$(vets "$source") && b=$(vets "$copy") || fail "petclinic does not answer"
+  # A JVM restored a moment ago can take longer than one request's patience.
+  answered() { local try; for try in 1 2 3 4 5 6; do vets "$1" && return; sleep 5; done; return 1; }
+  a=$(answered "$source") || fail "$source does not answer"
+  b=$(answered "$copy") || fail "$copy does not answer"
   # The server keeps each vet's specialties in a set, so their order can differ between two machines with the same data.
   same() { jq -S 'walk(if type == "array" then sort else . end)' <<<"$1"; }
   [[ -n $a && "$(same "$a")" == "$(same "$b")" ]] || fail "$copy answers otherwise than $source: $(diff <(same "$a") <(same "$b") | head -20)"

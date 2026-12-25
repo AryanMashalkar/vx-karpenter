@@ -1,0 +1,45 @@
+# Printed by e2e/fork.sh, GitHub Actions run 51788550432, 25 December 2026, commit e348855. Every part before PetClinic PASSED, the forged pod and the load included; one PetClinic request then timed out.
+cold start: the first replica Ready after 86.99 s
+point of warm-7ccc896ccd-j8cj9 ready 0.86 s after it was seen Ready
+forked replica warm-7ccc896ccd-859kk Ready 2.07 s after the scale
+forked replica warm-7ccc896ccd-ldv7c Ready 2.09 s after the scale
+forked replica warm-7ccc896ccd-64zpp Ready 2.49 s after the scale
+source  warm-7ccc896ccd-j8cj9 10.64.0.3 {"started":"2026-12-25T13:08:02.949440897Z","warmSeconds":81.098995729,"born":"f89ca865fa3f30d7","fresh":"a2b020ff05cb009b","hostname":"default-warm-7ccc896ccd-j8cj9-f3eec871","addresses":["10.64.0.3"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-7ccc896ccd-64zpp 10.64.0.6 {"started":"2026-12-25T13:08:02.949440897Z","warmSeconds":81.098995729,"born":"f89ca865fa3f30d7","fresh":"5e8a7a3c9f0550b9","hostname":"default-warm-7ccc896ccd-64zpp-4e9eb2e4","addresses":["10.64.0.6"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-7ccc896ccd-ldv7c 10.64.0.5 {"started":"2026-12-25T13:08:02.949440897Z","warmSeconds":81.098995729,"born":"f89ca865fa3f30d7","fresh":"776948bfa23a479c","hostname":"default-warm-7ccc896ccd-ldv7c-6487ce08","addresses":["10.64.0.5"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-7ccc896ccd-859kk 10.64.0.4 {"started":"2026-12-25T13:08:02.949440897Z","warmSeconds":81.098995729,"born":"f89ca865fa3f30d7","fresh":"a3ffd9fe4c1904bf","hostname":"default-warm-7ccc896ccd-859kk-50e588db","addresses":["10.64.0.4"],"documents":40000,"terms":50000,"nearest":12909}
+3 copies answered with the source's start time, born number and warm-up of 81.098995729 s; the 4 replicas have distinct addresses, host names and fresh numbers
+a copy resolves Services through the mesh
+a forged pod that names warm's ReplicaSet as its owner is refused by the API server
+burst of 4 replicas; each may use 768 MiB, the host has 3482 of 7930 MiB available
+warm burst: 4 more replicas all Ready 2.75 s after the scale
+warm burst: host memory available fell by 100 MiB, 25 MiB a replica
+warm burst: virtax-vmm processes 4 -> 8, their Pss 1698 -> 1742 MiB, Rss 2215 -> 2354 MiB
+warm burst: after load (200 requests to each of the 4 new replicas): host memory available is down 265 MiB from before the burst, 66 MiB a replica
+the point was removed with its template's last pod
+cold burst: 4 more replicas all Ready 347.81 s after the scale
+cold burst: host memory available fell by 1559 MiB, 390 MiB a replica
+cold burst: virtax-vmm processes 4 -> 8, their Pss 1744 -> 3251 MiB, Rss 2264 -> 3855 MiB
+cold burst: after load (200 requests to each of the 4 new replicas): host memory available is down 1558 MiB from before the burst, 389 MiB a replica
+the same 4 replicas took 100 MiB of the host's memory forked and 1559 MiB cold (the first replica of each, and the point, not counted)
+point cost: host disk used grew by 109 MiB, memory available fell by 15 MiB (one cold replica of 768 MiB, captured with vx machine capture; read from the host)
+run 1: one replica cold in 86.79 s, one forked in 1.91 s
+run 2: one replica cold in 86.31 s, one forked in 2.01 s
+run 3: one replica cold in 86.82 s, one forked in 2.01 s
+single replica, cold: median 86.79 s, range 86.31 to 86.82 s over 3 runs (86.79 86.31 86.82)
+single replica, forked: median 2.01 s, range 1.91 to 2.01 s over 3 runs (1.91 2.01 2.01)
+awake: median 0.03 s, range 0.01 to 0.03 s over 5 requests (0.03 0.03 0.03 0.03 0.01), answered by sleepy-7d45548d64-z7tkl
+sleepy-7d45548d64-z7tkl hibernated 21.84 s after it was last asked (asleep after 20 s idle); virtax: hibernated 
+asleep: 4 virtax-vmm processes on the host
+15 s later: still hibernated, the pod Ready and among the Service's endpoints
+request to the sleeping Service answered in 1.07 s by sleepy-7d45548d64-z7tkl: {"started":"2026-12-25T13:28:04.712683018Z","warmSeconds":81.143796595,"born":"fe6d8d6d4129cefd","fresh":"163890399fef5480","hostname":"default-sleepy-7d45548d64-z7tkl-0d021f54","addresses":["10.64.0.4"],"documents":40000,"terms":50000,"near...
+after the request virtax has it: running 
+sleepy-7d45548d64-z7tkl running 534ms after it was asked for
+the next request answered in 0.03 s by sleepy-7d45548d64-z7tkl
+sleepy-7d45548d64-z7tkl was woken when its sleep annotation was removed
+the pod deleted while asleep is gone with its machine
+PASSED
+petclinic: cold replica Ready after 50.20 s (one run)
+petclinic: forked replica Ready after 2.84 s (one run)
+FAILED: petclinic does not answer
+REAL APP FAILED (the results above do not depend on it)

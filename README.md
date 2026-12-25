@@ -21,7 +21,8 @@ Measured by [`e2e/fork.sh`](e2e/fork.sh), [run 51784570124](results/fork-2026-12
 on a GitHub runner** (8 GB). The demo app ([`vx-warm`](cmd/vx-warm)) builds a search index in memory before it is Ready;
 PetClinic is an application this project did not write, run unmodified, and its copy gave the same list of 6 vets as
 the pod it was forked from. The memory figure is for the demo app: the fall in the host's available memory while the
-replicas are idle; a copy takes more as it writes to the memory it shares. It excludes the point itself (a point of one
+replicas are idle; a copy takes more as it writes to the memory it shares: after 200 queries each, the 4 copies had
+taken 265 MiB and 4 cold replicas 1558 MiB ([a later run](results/fork-2026-12-25-run51788550432.txt)). It excludes the point itself (a point of one
 such replica grew the host's disk use by 57 MiB; its effect on available memory was too small to read) and the first
 replica of each.
 

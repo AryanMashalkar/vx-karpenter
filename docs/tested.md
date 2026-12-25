@@ -31,9 +31,11 @@ restart recovery and the template's wipe in them. Changes made since then to wha
 commands, to the grace a deleted pod has and to the labels of public ports have unit tests only. The mesh's two tests
 that need a kernel were run in a network namespace (`unshare -n env MESH_NETNS=1 go test ./internal/mesh`).
 
-**Not yet run on virtax:** the admission policy of forked pods (checked against a bare kube-apiserver and
-controller-manager 1.37.4 instead), `e2e/fork.sh`'s forged-pod step, and its "after load" step, which sends every new
-replica 200 queries of its index and reads the host's memory again.
+On 25 December `e2e/fork.sh` also passed, on virtax, the step where a forged pod is refused and the step that sends
+every new replica 200 queries of its index before the host's memory is read again
+([run 51788550432](../results/fork-2026-12-25-run51788550432.txt)): 4 forked replicas were then using 265 MiB (66 a
+replica) and 4 cold ones 1558 MiB (389 a replica). In that run PetClinic's last request timed out; its whole
+comparison passed in run 51784570124.
 
 ## Numbers: nodes and pods
 

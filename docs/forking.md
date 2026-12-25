@@ -41,8 +41,8 @@ ValidatingAdmissionPolicy, `vx-karpenter-fork`: a pod annotated `vx-karpenter.de
 annotation added, only by the ReplicaSet controller (`system:serviceaccount:kube-system:replicaset-controller`, or
 `system:kube-controller-manager`, its names on k3s). Without it, anyone who may create pods in a namespace could copy a
 ReplicaSet's labels and template, name it as owner, and be given a replica's memory. It was checked against a
-kube-apiserver and controller-manager 1.37.4 run without nodes; `e2e/fork.sh` tries a forged pod too, and that step has
-not yet run on virtax. An annotated pod whose controller is something else (a Job, a StatefulSet) is let through and,
+kube-apiserver and controller-manager 1.37.4 run without nodes; `e2e/fork.sh` tries a forged pod too, and that step passed
+on virtax (run 51788550432). An annotated pod whose controller is something else (a Job, a StatefulSet) is let through and,
 as before, never forked; one with no controller is refused.
 
 **What it does not protect.** Whoever may create or change the Deployment or ReplicaSet, or `kubectl exec` into a
