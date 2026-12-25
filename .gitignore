@@ -8,3 +8,4 @@ e2e/vx-kubelet
 e2e/pods-results.txt
 e2e/install-results.txt
 e2e/web-watch.txt
+web/node_modules/
