@@ -35,11 +35,13 @@ export function renderRoster(model, selected, choose) {
       mine.map(podItem),
       others > 0 && h('p', { class: 'others' }, `and ${others} system pod${others > 1 ? 's' : ''}`));
   });
-  const waiting = state.pods.filter((p) => p.actions && !p.node);
+  const listed = new Set(nodesOf(state).map((n) => n.name));
+  // Including one whose node is not to be seen.
+  const waiting = state.pods.filter((p) => p.actions && !listed.has(p.node));
   replace($('#roster-body'),
     state.points.length > 0 && group('Point', state.points.map((p) => item('point', p.point, p.ready ? 'ready to restore' : 'not ready', p.ready ? 'ice' : 'bad'))),
     group('Nodes', nodes),
-    waiting.length > 0 && group('Waiting for a node', waiting.map(podItem)),
+    waiting.length > 0 && group('Not on a node yet', waiting.map(podItem)),
     state.services.length > 0 && group('Services', state.services.filter((s) => s.ingress?.length || s.ns === state.cluster.namespace)
       .map((s) => item(`service:${s.ns}/${s.name}`, s.name, s.ingress?.[0] ?? `${s.pods.length} ready`, 'route'))),
   );
