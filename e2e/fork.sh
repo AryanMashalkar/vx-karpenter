@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Forked pods: a slow-starting program is started once; its later replicas are restored from a point of it.
 # Then as many replicas as the host holds are forked at once and, for comparison, started cold, with the host's memory
-# read around both; and idle pods are hibernated and woken by a request to their Service.
+# read around both; one replica is timed cold and forked, several times over; an idle pod is hibernated and woken by a
+# request to its Service; and, last, the same is done with a public application this repository did not write.
 # Needs: vx (VIRTAX_API, VIRTAX_API_KEY), jq, kubectl, docker; IP, the server's address, with [cluster.api] there.
 # It is run on the one server virtax is on, with sudo: that is where memory is read. BURST sets the number of replicas.
 set -euo pipefail
@@ -136,7 +137,7 @@ done
 for f in .fresh .hostname '.addresses[0]'; do
   [[ $(jq -r "$f" <<<"$reports" | sort -u | wc -l) == 4 ]] || fail "replicas share a $f: $(jq -r "$f" <<<"$reports" | tr '\n' ' ')"
 done
-say "3 copies answer, each warm without having warmed up ($(field "$first" .warmSeconds) s in the source), with its own address, host name and random number"
+say "3 copies answered with the source's start time, born number and warm-up of $(field "$first" .warmSeconds) s; the 4 replicas have distinct addresses, host names and fresh numbers"
 
 # The agent that reaches Services works in a copy, and its name server is the cluster's again.
 fork=$(events Forked | head -1)
@@ -197,10 +198,12 @@ say "burst of $N replicas; each may use 768 MiB, the host has $(free -m | awk '/
 burst warm
 forked_used=$used
 forked_count() { [[ $(events Forked | wc -l) -ge $((3 + N)) ]]; }
+forked_one() { grep -qx "$1" <<<"$(events Forked)"; }
 until_ok 30 forked_count || fail "$(events Forked | wc -l) replicas were restored in all, wanted $((3 + N))"
 
 kubectl delete deployment warm --wait=true >/dev/null
-gone() { [[ $(vx point list --json | jq '.points | length') == 0 ]]; }
+# (The point that point_cost takes, should it have stayed, is not one of a template.)
+gone() { [[ $(vx point list --json | jq '[.points[] | select(.name != "cost")] | length') == 0 ]]; }
 until_ok 240 gone || fail "the point stayed after its template had no pods"
 say "the point was removed with its template's last pod"
 
@@ -210,12 +213,61 @@ until_ok 600 readied cold 1 || fail "the first cold replica is not Ready"
 ask_all cold
 burst cold
 say "the same $N replicas took $(mib "$forked_used") MiB of the host's memory forked and $(mib "$used") MiB cold (the first replica of each, and the point, not counted)"
+# What a point of one warm replica costs the server. virtax reports no size for a point, so the host is read: its disk
+# and its available memory, before and after. Other things write to the disk too. Nothing else depends on this.
+disk_mib() { sync; df -B1M --output=used / | tail -1 | tr -d ' '; }
+point_cost() {
+  local m a0 a1 d0 d1 point
+  m=$(vx machine list --json | jq -er '[.machines[] | select(.name | startswith("default-cold-"))][0].id') || return 1
+  a0=$(kib_available) && d0=$(disk_mib) || return 1
+  point=$(vx machine capture "$m" --name cost --json | jq -er .id) || return 1
+  timeout 300 vx point wait "$point" >/dev/null || return 1
+  d1=$(disk_mib) && a1=$(kib_available) || return 1
+  say "point cost: host disk used grew by $((d1 - d0)) MiB, memory available fell by $(mib $((a0 - a1))) MiB (one cold replica of 768 MiB, captured with vx machine capture; read from the host)"
+  vx point remove "$point" >/dev/null || return 1
+}
+kubectl scale deployment cold --replicas 1 >/dev/null
+until_ok 180 only 2 || fail "$(machines) machines are left, wanted 2"
+until_ok 60 readied cold 1 || fail "the cold replica left over is not Ready"
+point_cost || say "point cost: not measured"
+
 kubectl delete deployment cold --wait=true >/dev/null
 until_ok 300 only 1 || fail "$(machines) machines are left, wanted the server's alone"
 
-# --- Sleep and wake. Idle pods are hibernated; they stay among their Service's endpoints; a request wakes one.
+# --- One replica alone, cold and forked, several times over: each time a new Deployment, whose first replica is booted
+# from the image (which virtax has) and whose second is restored from the first one's point.
+# Median and range of the numbers given.
+spread() {
+  printf '%s\n' "$@" | sort -g | awk -v all="$*" '{v[NR]=$1} END{m = NR%2 ? v[(NR+1)/2] : (v[NR/2]+v[NR/2+1])/2
+    printf "median %g s, range %g to %g s over %d runs (%s)", m, v[1], v[NR], NR, all}'
+}
+pointed_of() { grep -qx "$1" <<<"$(events ForkPointReady)"; }
+colds=() forks=()
+for i in 1 2 3; do
+  t=$(now)
+  deployment "one$i" 'vx-karpenter.dev/fork: "true"'
+  until_ok 600 readied "one$i" 1 || fail "run $i: the cold replica is not Ready"
+  colds+=("$(since "$t")")
+  one=$(ready_pods "one$i")
+  until_ok 300 pointed_of "$one" || fail "run $i: no point of $one"
+  t=$(now)
+  kubectl scale deployment "one$i" --replicas 2 >/dev/null
+  until_ok 300 readied "one$i" 2 || fail "run $i: the second replica is not Ready"
+  forks+=("$(since "$t")")
+  other=$(ready_pods "one$i" | grep -vx "$one")
+  until_ok 30 forked_one "$other" || fail "run $i: $other was not restored from the point"
+  say "run $i: one replica cold in ${colds[-1]} s, one forked in ${forks[-1]} s"
+  kubectl delete deployment "one$i" --wait=true >/dev/null
+  until_ok 300 only 1 || fail "$(machines) machines are left, wanted the server's alone"
+  until_ok 240 gone || fail "the point of run $i stayed"
+done
+say "single replica, cold: $(spread "${colds[@]}")"
+say "single replica, forked: $(spread "${forks[@]}")"
+
+# --- Sleep and wake, of one replica, so that which one answers is never in question. A request is timed while it is
+# awake, and then one that has to wake it: both to the Service's own address, so that no name is looked up.
 kubectl rollout status -n vx-system ds/vx-watch --timeout=120s >/dev/null || fail "the watcher does not run"
-deployment sleepy 'vx-karpenter.dev/fork: "true", vx-karpenter.dev/sleep-after: "20s"'
+deployment sleepy 'vx-karpenter.dev/sleep-after: "20s"'
 kubectl apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Service
@@ -238,23 +290,19 @@ spec:
       resources: {limits: {cpu: "1", memory: 256Mi}}
 YAML
 until_ok 600 readied sleepy 1 || fail "the pod that is to sleep is not Ready"
-pointed_again() { [[ $(vx point list --json | jq '.points | length') -ge 1 ]]; }
-until_ok 120 pointed_again || fail "no point of the pod that is to sleep"
-kubectl scale deployment sleepy --replicas 2 >/dev/null
-until_ok 300 readied sleepy 2 || fail "the second replica that is to sleep is not Ready"
-declare -A born=()
-for p in $(ready_pods sleepy); do
-  until_ok 30 report "$p" || fail "$p does not answer"
-  born[$p]=$(report "$p" | jq -r .born)
-done
+sleeper=$(ready_pods sleepy)
 until_ok 60 readied caller 1 || fail "the calling pod is not Ready"
-# One line: the answer, and the seconds it took.
+service=$(kubectl get service sleepy -o 'jsonpath={.spec.clusterIP}')
+# One line: the seconds before and after, and the answer.
 call() {
-  kubectl exec caller -- sh -c 'read a x </proc/uptime; r=$(wget -qO- -T 60 http://sleepy.default.svc.cluster.local:8080/) || exit 1
-    read b x </proc/uptime; echo "$a $b $r"'
+  kubectl exec caller -- sh -c 'read a x </proc/uptime; r=$(wget -qO- -T 60 "http://$0:8080/") || exit 1
+    read b x </proc/uptime; echo "$a $b $r"' "$service"
 }
 took() { awk '{printf "%.2f", $2-$1}' <<<"$1"; }
-until_ok 90 kubectl exec caller -- nslookup sleepy.default.svc.cluster.local || fail "the calling pod cannot resolve the Service"
+# The pod whose address an answer says it came from.
+answered_by() {
+  kubectl get pods -o json | jq -r --arg ip "$(cut -d' ' -f3- <<<"$1" | jq -r '.addresses[0]')" '.items[] | select(.status.podIP == $ip) | .metadata.name'
+}
 
 # The phases virtax has the sleepy machines in, sorted, on one line.
 phases() {
@@ -263,33 +311,104 @@ phases() {
 }
 in_phases() { [[ $(phases) == "$1" ]]; }
 endpoints() { kubectl get endpointslices -l kubernetes.io/service-name=sleepy -o json | jq '[.items[].endpoints[]? | select(.conditions.ready)] | length'; }
+
+until_ok 90 call || fail "the calling pod cannot reach the Service"
+awake=()
+for i in 1 2 3 4 5; do
+  answer=$(call) || fail "no answer while awake"
+  [[ $(answered_by "$answer") == "$sleeper" ]] || fail "not answered by $sleeper: $answer"
+  awake+=("$(took "$answer")")
+done
+say "awake: $(spread "${awake[@]}" | sed 's/ runs / requests /'), answered by $sleeper"
+
 t=$(now)
-until_ok 180 in_phases 'hibernated hibernated ' || fail "not asleep: virtax has them $(phases)"
-say "both replicas hibernated $(since "$t") s after they were last asked (asleep after 20 s idle); virtax: $(phases)"
+until_ok 180 in_phases 'hibernated ' || fail "not asleep: virtax has it $(phases)"
+say "$sleeper hibernated $(since "$t") s after it was last asked (asleep after 20 s idle); virtax: $(phases)"
 read -r n p r <<<"$(vmms)"
-say "asleep: $n virtax-vmm processes (the server's and the calling pod's); the sleepy pods have none"
+say "asleep: $n virtax-vmm processes on the host"
 sleep 15
-in_phases 'hibernated hibernated ' || fail "something woke them: virtax has them $(phases)"
-[[ $(ready_pods sleepy | wc -l) == 2 && $(endpoints) == 2 ]] ||
+in_phases 'hibernated ' || fail "something woke it: virtax has it $(phases)"
+[[ $(ready_pods sleepy | wc -l) == 1 && $(endpoints) == 1 ]] ||
   fail "asleep, $(ready_pods sleepy | wc -l) pods are Ready and $(endpoints) endpoints"
-say "15 s later: still hibernated, both pods Ready and both among the Service's endpoints"
+say "15 s later: still hibernated, the pod Ready and among the Service's endpoints"
 
 answer=$(call) || fail "no answer through the Service from a sleeping pod"
-say "request to the sleeping Service answered in $(took "$answer") s: $(cut -d' ' -f3- <<<"$answer")"
-woke=
-for p in "${!born[@]}"; do [[ $(cut -d' ' -f3- <<<"$answer" | jq -r .born) == "${born[$p]}" ]] && woke=$p; done
-[[ -n $woke ]] || fail "the answer is not from a pod's memory as it was before it slept"
-say "after the request virtax has them: $(phases)"
-[[ $(phases) == *running* ]] || fail "no replica is running after the request"
+[[ $(answered_by "$answer") == "$sleeper" ]] || fail "not answered by $sleeper: $answer"
+say "request to the sleeping Service answered in $(took "$answer") s by $sleeper: $(cut -d' ' -f3- <<<"$answer")"
+say "after the request virtax has it: $(phases)"
+[[ $(phases) == 'running ' ]] || fail "it is not running after the request"
 woken() { [[ -n $(events Woken) ]]; }
 until_ok 30 woken || fail "no Woken event"
 kubectl get events --field-selector reason=Woken -o json | jq -r '.items[] | .involvedObject.name + " " + .message' | tee -a "$RESULTS"
 answer=$(call) || fail "no second answer"
-say "the next request answered in $(took "$answer") s"
+say "the next request answered in $(took "$answer") s by $(answered_by "$answer")"
+
+# A sleeping pod whose annotation is taken off is woken, and one that is deleted asleep is woken to be stopped.
+until_ok 180 in_phases 'hibernated ' || fail "not asleep again: virtax has it $(phases)"
+kubectl annotate pod "$sleeper" vx-karpenter.dev/sleep-after- >/dev/null
+until_ok 60 in_phases 'running ' || fail "not woken when its annotation was removed: virtax has it $(phases)"
+say "$sleeper was woken when its sleep annotation was removed"
+kubectl annotate pod "$sleeper" vx-karpenter.dev/sleep-after=20s >/dev/null
+until_ok 180 in_phases 'hibernated ' || fail "not asleep a third time: virtax has it $(phases)"
 kubectl delete deployment sleepy --wait=true >/dev/null
 kubectl delete service sleepy >/dev/null
 kubectl delete pod caller --wait=true >/dev/null
-# Hibernated machines are removed like any.
-until_ok 300 only 1 || fail "$(machines) machines are left after sleeping pods were deleted: $(phases)"
-say "sleeping and awake pods were deleted with their machines"
+until_ok 300 only 1 || fail "$(machines) machines are left after a sleeping pod was deleted: $(phases)"
+say "the pod deleted while asleep is gone with its machine"
 say "PASSED"
+
+# --- A real application, unmodified: Spring PetClinic's REST server from its public image, a JVM with an in-memory
+# database. It is last, and in a shell of its own: whatever happens to it, what is above stands.
+PETCLINIC=docker.io/springcommunity/spring-petclinic-rest:3.4.3
+petclinic() {
+  local t p source copy a b prime
+  prime=$(vx disk from-image "$PETCLINIC" --name prime-petclinic --json | jq -r .id)
+  timeout 300 vx disk wait "$prime" >/dev/null || fail "virtax cannot fetch $PETCLINIC"
+  vx disk remove "$prime" >/dev/null || true
+  t=$(now)
+  kubectl apply -f - >/dev/null <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: petclinic}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: petclinic}}
+  template:
+    metadata:
+      labels: {app: petclinic}
+      annotations: {vx-karpenter.dev/fork: "true"}
+    spec:
+      nodeName: virtax
+      tolerations: [{key: virtual-kubelet.io/provider, operator: Exists}]
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: petclinic
+          image: $PETCLINIC
+          resources: {limits: {cpu: "2", memory: 1Gi}}
+          readinessProbe: {httpGet: {path: /petclinic/actuator/health, port: 9966}, periodSeconds: 1, timeoutSeconds: 5, failureThreshold: 600}
+YAML
+  until_ok 300 readied petclinic 1 || fail "petclinic is not Ready"
+  say "petclinic: cold replica Ready after $(since "$t") s (one run)"
+  source=$(ready_pods petclinic)
+  until_ok 120 pointed_of "$source" || fail "no point was captured of $source"
+  t=$(now)
+  kubectl scale deployment petclinic --replicas 2 >/dev/null
+  until_ok 180 readied petclinic 2 || fail "the second petclinic replica is not Ready"
+  say "petclinic: forked replica Ready after $(since "$t") s (one run)"
+  copy=$(ready_pods petclinic | grep -vx "$source")
+  until_ok 30 forked_one "$copy" || fail "$copy was not restored from the point"
+  vets() { vx machine exec "$SERVER" -- wget -qO- -T 10 "http://$(address "$1"):9966/petclinic/api/vets"; }
+  until_ok 60 vets "$copy" || fail "$copy does not answer"
+  a=$(vets "$source") && b=$(vets "$copy") || fail "petclinic does not answer"
+  [[ -n $a && $(jq -S . <<<"$a") == $(jq -S . <<<"$b") ]] || fail "$copy answers otherwise than $source"
+  say "petclinic: $source and $copy give the same list of $(jq length <<<"$b") vets"
+  kubectl delete deployment petclinic --wait=true --timeout=120s >/dev/null
+  until_ok 120 only 1 || fail "$(machines) machines are left after petclinic was deleted"
+}
+set +e
+(set -e; petclinic)
+real=$?
+set -e
+if ((real == 0)); then say "real app: PASSED"; else say "REAL APP FAILED (the results above do not depend on it)"; exit 1; fi

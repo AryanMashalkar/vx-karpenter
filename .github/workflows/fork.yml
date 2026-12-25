@@ -1,5 +1,5 @@
-# Forked pods: a slow program started once and copied, a burst of copies, and sleeping pods, on a one-server virtax cluster
-# on the runner itself.
+# Forked pods: a slow program started once and copied, a burst of copies, one replica timed several times over, a
+# sleeping pod, and a public application, on a one-server virtax cluster on the runner itself.
 name: fork
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   e2e:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Probe the host
