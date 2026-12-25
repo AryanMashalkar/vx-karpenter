@@ -1,0 +1,65 @@
+# Printed by e2e/fork.sh, GitHub Actions run 51817786097, 25 December 2026, commit 93b2707. Every part passed except 'ai wake'.
+cold start: the first replica Ready after 69.71 s
+point of warm-7b9f4c5f85-4cwgh ready 3.77 s after it was seen Ready
+forked replica warm-7b9f4c5f85-9x44q Ready 2.01 s after the scale
+forked replica warm-7b9f4c5f85-jnjxm Ready 2.03 s after the scale
+forked replica warm-7b9f4c5f85-4nw6j Ready 2.39 s after the scale
+source  warm-7b9f4c5f85-4cwgh 10.64.0.3 {"started":"2026-12-25T17:08:08.034436954Z","warmSeconds":63.211187944,"born":"46478d75c9f69926","fresh":"c3b78f9c3e264b9a","hostname":"default-warm-7b9f4c5f85-4cwgh-176cf81a","addresses":["10.64.0.3"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-7b9f4c5f85-9x44q 10.64.0.5 {"started":"2026-12-25T17:08:08.034436954Z","warmSeconds":63.211187944,"born":"46478d75c9f69926","fresh":"4184d542d18e5e35","hostname":"default-warm-7b9f4c5f85-9x44q-143a8a90","addresses":["10.64.0.5"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-7b9f4c5f85-jnjxm 10.64.0.4 {"started":"2026-12-25T17:08:08.034436954Z","warmSeconds":63.211187944,"born":"46478d75c9f69926","fresh":"71d9c01bb2f7cd34","hostname":"default-warm-7b9f4c5f85-jnjxm-ecec0c2f","addresses":["10.64.0.4"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-7b9f4c5f85-4nw6j 10.64.0.6 {"started":"2026-12-25T17:08:08.034436954Z","warmSeconds":63.211187944,"born":"46478d75c9f69926","fresh":"b8305eece462e575","hostname":"default-warm-7b9f4c5f85-4nw6j-81da7162","addresses":["10.64.0.6"],"documents":40000,"terms":50000,"nearest":12909}
+3 copies answered with the source's start time, born number and warm-up of 63.211187944 s; the 4 replicas have distinct addresses, host names and fresh numbers
+a copy resolves Services through the mesh
+a forged pod that names warm's ReplicaSet as its owner is refused by the API server
+burst of 4 replicas; each may use 768 MiB, the host has 3276 of 7930 MiB available
+warm burst: 4 more replicas all Ready 2.96 s after the scale
+warm burst: host memory available fell by 29 MiB, 7 MiB a replica
+warm burst: virtax-vmm processes 4 -> 8, their Pss 1747 -> 1795 MiB, Rss 2262 -> 2405 MiB
+warm burst: after load (200 requests to each of the 4 new replicas): host memory available is down 199 MiB from before the burst, 50 MiB a replica
+the point was removed with its template's last pod
+cold burst: 4 more replicas all Ready 276.53 s after the scale
+cold burst: host memory available fell by 1584 MiB, 396 MiB a replica
+cold burst: virtax-vmm processes 4 -> 8, their Pss 1753 -> 3245 MiB, Rss 2273 -> 3843 MiB
+cold burst: after load (200 requests to each of the 4 new replicas): host memory available is down 1545 MiB from before the burst, 386 MiB a replica
+the same 4 replicas took 29 MiB of the host's memory forked and 1584 MiB cold (the first replica of each, and the point, not counted)
+point cost: host disk used grew by 120 MiB, memory available fell by 7 MiB (one cold replica of 768 MiB, captured with vx machine capture; read from the host)
+run 1: one replica cold in 67.85 s, one forked in 1.87 s
+run 2: one replica cold in 68.44 s, one forked in 1.55 s
+run 3: one replica cold in 67.81 s, one forked in 1.52 s
+single replica, cold: median 67.85 s, range 67.81 to 68.44 s over 3 runs (67.85 68.44 67.81)
+single replica, forked: median 1.55 s, range 1.52 to 1.87 s over 3 runs (1.87 1.55 1.52)
+awake: median 0.02 s, range 0.01 to 0.02 s over 5 requests (0.02 0.01 0.02 0.02 0.01), answered by sleepy-7d4d8776bc-zj2jz
+sleepy-7d4d8776bc-zj2jz hibernated 24.00 s after it was last asked (asleep after 20 s idle); virtax: hibernated 
+asleep: 4 virtax-vmm processes on the host
+15 s later: still hibernated, the pod Ready and among the Service's endpoints
+request to the sleeping Service answered in 1.04 s by sleepy-7d4d8776bc-zj2jz: {"started":"2026-12-25T17:26:03.341665241Z","warmSeconds":62.962331948,"born":"ce174ba97878ed36","fresh":"8d8b42c6ea6d8d49","hostname":"default-sleepy-7d4d8776bc-zj2jz-17e82994","addresses":["10.64.0.4"],"documents":40000,"terms":50000,"near...
+after the request virtax has it: running 
+sleepy-7d4d8776bc-zj2jz running 530ms after it was asked for
+the next request answered in 0.02 s by sleepy-7d4d8776bc-zj2jz
+sleepy-7d4d8776bc-zj2jz was woken when its sleep annotation was removed
+the pod deleted while asleep is gone with its machine
+PASSED
+petclinic: cold replica Ready after 51.24 s (one run)
+petclinic: forked replica Ready after 2.61 s (one run)
+petclinic: petclinic-7f6d7d8cdf-qztd2 and petclinic-7f6d7d8cdf-bppxc give the same list of 6 vets
+real app: PASSED
+ai run 1: cold, first answer after kubectl scale: 340.90 s
+ai run 1: first answer after kubectl scale: cold 340.90 s, forked 15.11 s
+ai run 2: cold, first answer after kubectl scale: 331.31 s
+ai run 2: first answer after kubectl scale: cold 331.31 s, forked 9.83 s
+ai run 3: cold, first answer after kubectl scale: 323.32 s
+ai run 3: first answer after kubectl scale: cold 323.32 s, forked 12.62 s
+ai, kubectl scale to first answer, cold: median 331.31 s, range 323.32 to 340.9 s over 3 runs (340.90 331.31 323.32)
+ai, kubectl scale to first answer, forked: median 12.62 s, range 9.83 to 15.11 s over 3 runs (15.11 9.83 12.62)
+ai first answer: PASSED
+petclinic run 1: cold, first answer after kubectl scale: 55.92 s
+petclinic run 1: first answer after kubectl scale: cold 55.92 s, forked 11.05 s
+petclinic run 2: cold, first answer after kubectl scale: 47.93 s
+petclinic run 2: first answer after kubectl scale: cold 47.93 s, forked 3.30 s
+petclinic run 3: cold, first answer after kubectl scale: 55.78 s
+petclinic run 3: first answer after kubectl scale: cold 55.78 s, forked 12.38 s
+petclinic, kubectl scale to first answer, cold: median 55.78 s, range 47.93 to 55.92 s over 3 runs (55.92 47.93 55.78)
+petclinic, kubectl scale to first answer, forked: median 11.05 s, range 3.3 to 12.38 s over 3 runs (11.05 3.30 12.38)
+petclinic first answer: PASSED
+FAILED: no answer from the sleeping AI replica
+ai wake: FAILED (the other results do not depend on it)
