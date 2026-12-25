@@ -91,6 +91,13 @@ jobs:
             e2e/console-recording.jsonl
             e2e/console-replay.html
           if-no-files-found: warn
+      # Also in the log, for whoever can read logs but not download artifacts.
+      - name: Print the recording
+        if: success()
+        run: |
+          echo RECORDING-BEGIN
+          gzip -9c e2e/console-recording.jsonl | base64 -w 200
+          echo RECORDING-END
       - name: What went wrong
         if: failure()
         run: |
