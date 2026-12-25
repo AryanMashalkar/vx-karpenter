@@ -1,6 +1,23 @@
 // The numbers of the race, read from what e2e/fork.sh printed on a real cluster. Nothing is typed in by hand: a
 // line that is missing or worded otherwise is an error, not a guess.
 
+// The AI server: kubectl scale to its first answered request, from what e2e/apps.sh printed. Its wake of a sleeping
+// server failed in the same run; that is no part of these numbers and is told in docs/tested.md.
+export function parseAi(text) {
+  const find = (re, what) => {
+    const m = re.exec(text);
+    if (!m) throw new Error(`the results do not say ${what}`);
+    return m.slice(1);
+  };
+  const [run, date] = find(/GitHub Actions run (\d+), (\d+ \w+ \d{4})/, 'which run this was');
+  const side = (kind) => {
+    const [median, runs] = find(new RegExp(`^ai, kubectl scale to first answer, ${kind}: median ([\\d.]+) s, range [\\d.]+ to [\\d.]+ s over (\\d+) runs`, 'm'), `when the ${kind} AI server first answered`).map(Number);
+    return { median, runs };
+  };
+  if (!/^ai first answer: PASSED$/m.test(text)) throw new Error('the AI server’s first-answer comparison did not pass');
+  return { run, date, cold: side('cold'), forked: side('forked') };
+}
+
 export function parseResults(text) {
   const find = (re, what) => {
     const m = re.exec(text);

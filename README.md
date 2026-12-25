@@ -1,23 +1,28 @@
 # Mitosis: Kubernetes pods that divide instead of booting
 
-## Your app takes a minute to start. Now copy it in under 3 seconds.
+## Your app takes minutes to start. Now copy it in seconds.
 
-**For teams whose pods are slow to warm up:** they load, compute or compile before they can serve, and every new
-replica does it all again. Mitosis starts one the slow way, then copies it, warm memory and all. It runs on k3s on
-[virtax](https://docs.virtax.dev). The repository and code name is `vx-karpenter`.
+**An AI speech server: 4 minutes to its first answer from cold, 10 seconds as a copy.** For teams whose pods are slow to
+warm up: they load, compute or compile before they can serve, and every new replica does it all again. Mitosis starts one
+the slow way, then copies it, warm memory and all. It runs on k3s on [virtax](https://docs.virtax.dev). The repository and
+code name is `vx-karpenter`.
 
-![Time-lapse of the replay's race: one forked replica is Ready in 1.72 s while a cold start runs to 56.82 s](docs/race.webp)
+![Time-lapse of the replay's race: the forked AI server has answered in 10.17 s while the cold one runs on to 249.79 s](docs/race.webp)
 
-*Time-lapse, drawn from the measured times: real time for the first 3 s after the scale, then 40× faster. The flight and glow are illustration.*
+*Time-lapse, drawn from the measured times: real time until the copy is up, then 40× faster. The flight and glow are illustration.*
 
-| One replica alone | Demo app, Ready after the scale (median of 3 runs) | Spring PetClinic REST, public image (one run) |
+**From `kubectl scale` to the first answered request**, median of 3 runs, one replica:
+
+| Public image, run unmodified | Cold | **Forked** |
 |---|---|---|
-| Cold start | 56.82 s (range 55.33 to 56.90) | 37.81 s |
-| **Forked** | **1.72 s** (range 1.66 to 2.23) | **2.72 s** |
+| [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI), AI text-to-speech on CPU | 249.79 s (232 to 259) | **10.17 s** (9.7 to 10.3) |
+| Spring PetClinic REST, a JVM service | 45.66 s (40 to 47) | **7.6 s** (3.9 to 9.1) |
 
-Ready is not the same as answering. For PetClinic, timed from `kubectl scale` to the **first answered request**, median of
-3 ([run 51799489899](results/fork-2026-12-25-run51799489899.txt)): **7.6 s forked** (3.93 to 9.10) against **45.66 s cold**
-(39.75 to 46.67).
+The image was already fetched, so cold is a start, not a download. The AI server had 2 CPUs and 1.5 GiB
+([run 51812761646](results/ai-2026-12-25-run51812761646.txt), on its own branch with only its sections);
+PetClinic is from [run 51799489899](results/fork-2026-12-25-run51799489899.txt).
+
+The demo app of this repository, Ready after the scale: **1.72 s forked, 56.82 s cold**.
 
 Second, a burst of 4 more replicas at once (one run). The cold figure is **four CPU-bound warm-ups sharing one
 server**, not what one cold start takes:
@@ -31,9 +36,8 @@ server**, not what one cold start takes:
 A sleeping pod answered a request through its Service in **1.03 s** (awake: under 0.01 s, median of 5).
 
 Measured by [`e2e/fork.sh`](e2e/fork.sh), [run 51784570124](results/fork-2026-12-25-run51784570124.txt), 25 December 2026, on a **one-server virtax cluster
-on a GitHub runner** (8 GB). The demo app ([`vx-warm`](cmd/vx-warm)) builds a search index in memory before it is Ready;
-PetClinic is an application this project did not write, run unmodified, and its copy gave the same list of 6 vets as
-the pod it was forked from. The memory figure is for the demo app: the fall in the host's available memory while the
+on a GitHub runner** (8 GB). The demo app ([`vx-warm`](cmd/vx-warm)) builds a search index in memory before it is Ready.
+PetClinic's copy gave the same list of 6 vets as the pod it was forked from. The memory figure is for the demo app: the fall in the host's available memory while the
 replicas are idle; a copy takes more as it writes to the memory it shares: after 200 queries each, the 4 copies had
 taken 265 MiB and 4 cold replicas 1558 MiB ([a later run](results/fork-2026-12-25-run51788550432.txt)). It excludes the point itself (a point of one
 such replica grew the host's disk use by 57 MiB; its effect on available memory was too small to read) and the first

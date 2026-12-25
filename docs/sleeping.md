@@ -25,3 +25,7 @@ of their own, which no pod machine is given.
 - Anything sent to the pod counts, health checkers and metrics scrapers too: a scraped pod never sleeps. Work the pod
   does without being sent anything (a timer, a queue it polls while the answers pass no real node) is not seen.
 - Only `restartPolicy: Always`.
+
+**Known failure.** With an AI model server (Kokoro-FastAPI, 1.5 GiB), the first wake answered in 9.52 s and the request
+that woke it the second time failed (`wget: error getting response`). The demo app has not shown this. The cause is not
+found ([tested](tested.md)).

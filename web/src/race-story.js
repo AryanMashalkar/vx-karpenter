@@ -1,11 +1,12 @@
 // The race as a function of film time: what is on screen t seconds in. It draws nothing, so that it can be tested.
 // Measured times are shown on a clock that runs in real time at first and then, labelled as such, FAST times faster.
-// First one replica, cold against forked; then several at once and their memory; then the public application, if the
+// First an AI server, timed to its first answer, real time until the fork has answered; then one replica of the demo
+// app, cold against forked; then several at once and their memory; then the public application, if the
 // results have it; then a sleeping pod woken.
 
 export const INTRO = 2.6; // film seconds before the first scale
 export const AGAIN = 1.4; // and before each later one
-export const NEAR = 3; // measured seconds shown in real time
+export const NEAR = 3; // measured seconds shown in real time, unless a race says otherwise
 export const FAST = 40;
 const HOLD = 2.2; // on a finished race
 const MEMORY = 5.6;
@@ -16,6 +17,8 @@ export const CUBE = 10; // MiB a cube of memory stands for
 // The races, in order: how many replicas, and what each side was measured at.
 export function rounds(data) {
   return [
+    // Its forked server is shown answering in real time.
+    ...(data.ai ? [{ id: 'ai', replicas: 1, cold: data.ai.cold.median, forked: data.ai.forked.median, near: Math.ceil(data.ai.forked.median) }] : []),
     { id: 'race', replicas: 1, cold: data.single.cold.median, forked: data.single.forked.median },
     { id: 'burst', replicas: data.warm.replicas, cold: data.cold.seconds, forked: data.warm.seconds },
     ...(data.petclinic ? [{ id: 'app', replicas: 1, cold: data.petclinic.cold, forked: data.petclinic.forked }] : []),
@@ -28,8 +31,9 @@ export function acts(data) {
   for (const r of rounds(data)) {
     if (r.id === 'app') { out.memory = t; t += MEMORY; }
     const intro = t ? AGAIN : INTRO;
-    const coldReady = t + intro + NEAR + Math.max(0, r.cold - NEAR) / FAST;
-    out[r.id] = { ...r, start: t, scale: t + intro, fast: t + intro + NEAR, coldReady, end: coldReady + HOLD };
+    const near = r.near ?? NEAR;
+    const coldReady = t + intro + near + Math.max(0, r.cold - near) / FAST;
+    out[r.id] = { ...r, near, start: t, scale: t + intro, fast: t + intro + near, coldReady, end: coldReady + HOLD };
     t = out[r.id].end;
   }
   if (out.memory === undefined) { out.memory = t; t += MEMORY; }
@@ -40,7 +44,8 @@ export function acts(data) {
 // measured gives the seconds since the scale that a race's clock shows at film time t.
 export function measured(round, t) {
   const since = Math.max(0, t - round.scale);
-  const s = since <= NEAR ? since : NEAR + (since - NEAR) * FAST;
+  const near = round.near ?? NEAR;
+  const s = since <= near ? since : near + (since - near) * FAST;
   // The last frame of the fast part must land on the measured value, not a rounding short of it.
   return s > round.cold - 1e-6 ? round.cold : s;
 }
@@ -51,6 +56,10 @@ const count = (n) => WORDS[n] ?? String(n);
 const capital = (s) => s[0].toUpperCase() + s.slice(1);
 
 function words(data, r) {
+  if (r.id === 'ai') {
+    return ['An AI text-to-speech server, unmodified: one more replica. Each clock stops at its first answered request.',
+      `Kokoro-FastAPI, image already fetched, 2 CPUs, 1.5 GiB. Median of ${data.ai.cold.runs} runs each.`];
+  }
   if (r.id === 'race') {
     return ['One more replica of a warmed-up app. Left: a cold start. Right: forked from the running pod.',
       `One replica alone. Median of ${data.single.cold.runs} runs each.`];
@@ -65,7 +74,7 @@ function words(data, r) {
 
 export function frameAt(data, t) {
   const a = acts(data);
-  const all = [a.race, a.burst, a.app].filter(Boolean);
+  const all = [a.ai, a.race, a.burst, a.app].filter(Boolean);
   const r = all.find((x) => t >= x.start && t < x.end);
   const act = r?.id ?? (t >= a.sleep ? 'sleep' : 'memory');
   const out = { act, t: Math.min(t, a.duration), done: t >= a.duration, replicas: r?.replicas ?? data.warm.replicas };
@@ -80,7 +89,7 @@ export function frameAt(data, t) {
     const [before, note] = words(data, r);
     out.caption = !scaled ? before
       : !out.forked.ready ? 'kubectl scale. This is real time.'
-        : !out.cold.ready ? (out.speed === 1 ? 'Forked: Ready. Cold: still warming up.' : `The same clock, now ${FAST}× faster. Cold is still warming up.`)
+        : !out.cold.ready ? (out.speed === 1 ? `Forked: ${act === 'ai' ? 'answered' : 'Ready'}. Cold: still warming up.` : `The same clock, now ${FAST}× faster. Cold is still warming up.`)
           : `Forked: ${r.forked} s. Cold: ${r.cold} s.`;
     out.note = note;
   } else if (act === 'memory') {

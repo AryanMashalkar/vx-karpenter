@@ -1,6 +1,6 @@
 // The opening act: cold replicas against forked ones, their memory, and a sleeping one woken. It has a canvas
 // and words of its own over the page; race-story.js says what is shown when. The flight, the warming glow and the
-// request's light are illustration; the numbers are from race-data.json, made from the results file.
+// request's light are illustration; the numbers are from race-data.json, made from the results files.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -334,7 +334,8 @@ export function createRace({ reduced = false, onTour, onClose }) {
   const tour = h('button', { onclick: () => onTour() }, 'Second part: a recorded console tour');
   const buttons = h('div', { class: 'r-buttons', hidden: true }, again, look, tour);
   const what = h('span', {});
-  const run = h('p', { class: 'r-run' }, h('b', {}, `Mitosis · measured · run ${data.run} · ${data.date}`), what);
+  const which = h('b', {});
+  const run = h('p', { class: 'r-run' }, which, what);
   const root = h('section', { id: 'race', 'aria-label': 'Cold starts against forked replicas' },
     canvas, run, left.el, right.el, middle.el, speed, h('div', { class: 'r-words' }, caption, note, buttons), skip);
   document.body.append(root);
@@ -350,13 +351,17 @@ export function createRace({ reduced = false, onTour, onClose }) {
     root.dataset.act = f.act;
     left.el.hidden = right.el.hidden = f.act === 'sleep';
     middle.el.hidden = f.act !== 'sleep';
-    set(what, ` one-server virtax on a GitHub runner, 8 GB · ${f.act === 'app' ? 'Spring PetClinic REST' : 'demo app'}`);
+    const from = f.act === 'ai' ? data.ai : data;
+    set(which, `Mitosis · measured · run ${from.run} · ${from.date}`);
+    const app = { ai: 'AI text-to-speech server (Kokoro-FastAPI)', app: 'Spring PetClinic REST' }[f.act] ?? 'demo app';
+    set(what, ` one-server virtax on a GitHub runner${f.act === 'ai' ? '' : ', 8 GB'} · ${app}`);
     if (f.act !== 'sleep' && f.act !== 'memory') {
+      const done = f.act === 'ai' ? 'first answer' : 'Ready';
       for (const [l, x, name] of [[left, f.cold, 'Cold start'], [right, f.forked, 'Forked']]) {
         set(l.title, name);
         figure(l.big, x.seconds.toFixed(x.ready ? 2 : 1), 's');
         const doing = l === left ? 'warming up' : 'restoring';
-        set(l.sub, f.replicas === 1 ? (x.ready ? 'Ready' : doing) : x.ready ? `${f.replicas} of ${f.replicas} Ready` : `0 of ${f.replicas} Ready · ${doing}`);
+        set(l.sub, f.replicas === 1 ? (x.ready ? done : doing) : x.ready ? `${f.replicas} of ${f.replicas} Ready` : `0 of ${f.replicas} Ready · ${doing}`);
         l.el.classList.toggle('done', x.ready);
       }
     } else if (f.act === 'memory') {

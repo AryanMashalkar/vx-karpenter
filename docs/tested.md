@@ -39,6 +39,11 @@ comparison passed in run 51784570124.
 **Latest:** on 25 December all five workflows (`install`, `e2e`, `pods`, `test`, `fork`) ran on the current features.
 The first four passed, and every part of `fork` before PetClinic did.
 
+**The AI speech server** (Kokoro-FastAPI, [run 51812761646](../results/ai-2026-12-25-run51812761646.txt)): forked, it
+first answered in 10.17 s against 249.79 s cold (medians of 3). Put to sleep, it answered the first request that woke it
+in 9.52 s; **the second sleep and wake failed** (`wget: error getting response`), and the cause is not found. With a 2 GiB
+limit a second replica had no room on the 8 GB runner.
+
 ## Numbers: nodes and pods
 
 From [`killtest/results-2026-12-24.txt`](../killtest/results-2026-12-24.txt), k3s v1.37.4, seconds from creating the machine:

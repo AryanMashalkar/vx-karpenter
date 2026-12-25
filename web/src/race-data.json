@@ -38,5 +38,18 @@
     "cold": 37.81,
     "forked": 2.72,
     "vets": 6
+  },
+  "ai": {
+    "source": "results/ai-2026-12-25-run51812761646.txt",
+    "run": "51812761646",
+    "date": "25 December 2026",
+    "cold": {
+      "median": 249.79,
+      "runs": 3
+    },
+    "forked": {
+      "median": 10.17,
+      "runs": 3
+    }
   }
 }

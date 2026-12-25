@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseResults } from '../src/race-data.js';
+import { parseAi, parseResults } from '../src/race-data.js';
 import { acts, frameAt, measured, cubes, CUBE, FAST, NEAR, INTRO } from '../src/race-story.js';
-import { raceData, RESULTS } from '../race-data.mjs';
+import { raceData, AI_RESULTS, RESULTS } from '../race-data.mjs';
 
 const text = readFileSync(new URL(`../../${RESULTS}`, import.meta.url), 'utf8');
 const data = raceData();
+const aiText = readFileSync(new URL(`../../${AI_RESULTS}`, import.meta.url), 'utf8');
 
 test('the committed data is what the results file says, and no older', () => {
   const committed = JSON.parse(readFileSync(new URL('../src/race-data.json', import.meta.url), 'utf8'));
@@ -22,6 +23,13 @@ test('every number is parsed from the line that says it', () => {
   assert.deepEqual(data.sleep, { after: 20, answered: 1.03, next: 0.01, running: 309 });
   assert.deepEqual(data.awake, { median: 0, requests: 5 });
   assert.equal(parseResults(text.replace('221.42', '199.5')).cold.seconds, 199.5);
+});
+
+test('the AI server’s numbers are parsed from its own results file', () => {
+  assert.deepEqual(data.ai, { source: AI_RESULTS, run: '51812761646', date: '25 December 2026', cold: { median: 249.79, runs: 3 }, forked: { median: 10.17, runs: 3 } });
+  assert.equal(parseAi(aiText.replace('median 249.79', 'median 200.5')).cold.median, 200.5);
+  assert.throws(() => parseAi(aiText.replace(/^ai, .*forked: median.*$/m, '')), /forked AI server first answered/);
+  assert.throws(() => parseAi(aiText.replace(/^ai first answer: PASSED$/m, '')), /did not pass/);
 });
 
 test('a results file that lacks a line, or did not pass, is refused', () => {
@@ -42,9 +50,17 @@ test('the public application is told only when all of it is there and passed', (
   }
 });
 
-test('it opens on one replica against one, and the several come second, as warm-ups sharing a server', () => {
+test('it opens on the AI server, its fork answering in real time; then the demo app alone, then several', () => {
   const a = acts(data);
-  const first = frameAt(data, INTRO + 1);
+  const opening = frameAt(data, INTRO + 1);
+  assert.deepEqual([opening.act, opening.replicas, opening.speed], ['ai', 1, 1]);
+  assert.match(opening.note, /Median of 3/);
+  const answered = frameAt(data, a.ai.scale + data.ai.forked.median + 0.01);
+  assert.deepEqual([answered.forked.ready, answered.cold.ready, answered.speed], [true, false, 1]);
+  assert.match(answered.caption, /Forked: answered/);
+  const end = frameAt(data, a.ai.coldReady + 0.1);
+  assert.deepEqual([end.forked.seconds, end.cold.seconds], [10.17, 249.79]);
+  const first = frameAt(data, a.race.scale + 1);
   assert.deepEqual([first.act, first.replicas], ['race', 1]);
   assert.match(first.note, /One replica alone\. Median of 3/);
   const second = frameAt(data, a.burst.scale + 1);
@@ -54,10 +70,11 @@ test('it opens on one replica against one, and the several come second, as warm-
 
 test('each clock is real time at first, then as many times faster as it says, and ends on the measured value', () => {
   const a = acts(data);
-  for (const r of [a.race, a.burst]) {
+  for (const r of [a.ai, a.race, a.burst]) {
     assert.equal(measured(r, r.start), 0);
     assert.equal(measured(r, r.scale + 1), 1);
-    assert.ok(Math.abs(measured(r, r.fast + 1) - (NEAR + FAST)) < 1e-9);
+    assert.ok(Math.abs(measured(r, r.fast + 1) - (r.near + FAST)) < 1e-9);
+    assert.equal(r.near, r === a.ai ? 11 : NEAR);
     assert.equal(measured(r, r.coldReady), r.cold);
     assert.equal(frameAt(data, r.scale + 1).speed, 1);
     assert.equal(frameAt(data, r.coldReady + 0.1).speed, null);
@@ -101,10 +118,10 @@ test('the sleeping pod answers after the measured time, on a real-time clock', (
   assert.match(done.note, /took under 0\.01 s/);
 });
 
-test('the race is under a minute and ends on forking, holding there', () => {
-  for (const d of [data, parseResults(`${text}REAL APP FAILED\n`)]) {
+test('the race is about a minute and ends on forking, holding there', () => {
+  for (const d of [data, { ...parseResults(`${text}REAL APP FAILED\n`), ai: data.ai }]) {
     const { duration } = acts(d);
-    assert.ok(duration > 25 && duration < 45, `${duration}`);
+    assert.ok(duration > 45 && duration < 65, `${duration}`);
     const end = frameAt(d, duration);
     assert.deepEqual([end.act, end.done], ['sleep', true]);
   }
