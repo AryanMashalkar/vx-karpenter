@@ -421,7 +421,7 @@ index 000000000..67102ba5b
 +    telemetry.ended(ran.map_err(|error| format!("{error}")))
 +}
 diff --git a/worker/storage/src/engine/memory.rs b/worker/storage/src/engine/memory.rs
-index a5fecbe7e..605cda570 100644
+index a5fecbe7e..c94998c33 100644
 --- a/worker/storage/src/engine/memory.rs
 +++ b/worker/storage/src/engine/memory.rs
 @@ -139,6 +139,13 @@ impl Runs {
@@ -480,7 +480,7 @@ index a5fecbe7e..605cda570 100644
      ) -> Result<(), EngineError> {
          let any = AnyLayer::Memory(layer.clone());
          let layout = Stream {
-@@ -692,6 +711,18 @@ impl Engine {
+@@ -692,6 +711,21 @@ impl Engine {
          };
          let runs = Runs::new(index.pages);
          let pieces = runs.total.div_ceil(PIECE);
@@ -495,11 +495,14 @@ index a5fecbe7e..605cda570 100644
 +        }
 +        // Fewer pieces at once while a guest may be waiting: the one it
 +        // waits for is then not behind a gigabyte of others.
-+        let in_flight_most = if is_early { 32 } else { BRING_IN_FLIGHT };
++        let knob = |name: &str, otherwise: u64| std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(otherwise);
++        let in_flight_most = if is_early { knob("VIRTAX_EARLY_IN_FLIGHT", 8).max(1) } else { BRING_IN_FLIGHT };
++        // The pieces after the one a guest waits for, which it is likely to want next.
++        let ahead = knob("VIRTAX_EARLY_AHEAD", 3);
          let crcs = &index.crcs;
          let runs = &runs;
          let any = &any;
-@@ -706,6 +737,7 @@ impl Engine {
+@@ -706,6 +740,7 @@ impl Engine {
          // nothing more, and the bring fails as soon as what was issued is in.
          let given_up = std::sync::atomic::AtomicBool::new(false);
          let given_up = &given_up;
@@ -507,12 +510,13 @@ index a5fecbe7e..605cda570 100644
          let failure = thread::scope(|scope| {
              for _ in 0..BRING_WRITERS {
                  let done = done.clone();
-@@ -761,11 +793,31 @@ impl Engine {
+@@ -761,11 +796,38 @@ impl Engine {
              }
              drop(done);
              let mut issued = 0u64;
 +            let mut chosen = vec![false; usize::try_from(pieces).unwrap_or(0)];
 +            let mut next = 0u64;
++            let mut soon: std::collections::VecDeque<u64> = std::collections::VecDeque::new();
              let mut landed = 0u64;
              let mut failure = None;
              loop {
@@ -524,12 +528,18 @@ index a5fecbe7e..605cda570 100644
 +                    while asked.is_none() && is_early {
 +                        let Some(page) = sink.wanted() else { break };
 +                        asked = runs.piece_of(page * 4096).filter(|piece| !chosen[*piece as usize]);
++                        if let Some(piece) = asked {
++                            demanded += 1;
++                            soon.clear();
++                            soon.extend((piece + 1..pieces).take(ahead as usize));
++                        }
++                    }
++                    while asked.is_none() {
++                        let Some(piece) = soon.pop_front() else { break };
++                        asked = Some(piece).filter(|piece| !chosen[*piece as usize]);
 +                    }
 +                    let piece = match asked {
-+                        Some(piece) => {
-+                            demanded += 1;
-+                            piece
-+                        }
++                        Some(piece) => piece,
 +                        None => {
 +                            while chosen[next as usize] {
 +                                next += 1;
@@ -541,7 +551,7 @@ index a5fecbe7e..605cda570 100644
                      let len = runs.piece_len(piece);
                      let spans = layout.spans(header.data_at + piece * PIECE, len);
                      if let [(ordinal, within, span)] = spans[..]
-@@ -887,8 +939,12 @@ impl Engine {
+@@ -887,8 +949,12 @@ impl Engine {
              failure
          });
          if let Some(failure) = failure {

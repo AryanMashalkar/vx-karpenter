@@ -41,6 +41,14 @@ for MB in 512 2048; do
     say "round $round whole memory read back: $(since "$t") s, checksum $([ "$got" = "$want" ] && echo same || echo DIFFERENT)"
     logs_since "$mark" | tee -a lazy/results.txt
   done
+  # Hibernate again at once, while the memory is still arriving, then check all of it.
+  vx machine hibernate "$id" >/dev/null; timeout 300 vx machine wait "$id" hibernated >/dev/null; sleep 20; cold_caches
+  vx machine wake "$id" >/dev/null; timeout 300 vx machine wait "$id" running >/dev/null
+  t=$(now); vx machine hibernate "$id" >/dev/null 2>lazy/err.txt && timeout 300 vx machine wait "$id" hibernated >/dev/null && say "hibernate right after wake: $(since "$t") s" || say "hibernate right after wake: FAILED $(head -c 300 lazy/err.txt)"
+  cold_caches
+  vx machine wake "$id" >/dev/null; timeout 300 vx machine wait "$id" running >/dev/null
+  in_guest "$id" sh -c 'rm /root/sum; kill -USR1 $(cat /root/pid); while [ ! -f /root/sum ]; do sleep 0.05; done'
+  say "after that, checksum $([ "$(in_guest "$id" cat /root/sum)" = "$want" ] && echo same || echo DIFFERENT)"
   point=$(vx machine capture "$id" --name "p$MB$SUFFIX" --json | jq -er .id); vx point wait "$point" >/dev/null
   vx machine stop "$id" --force --wait >/dev/null
   pdisk=$(vx point get "$point" --json | jq -er '.disks[0].disk'); fdisk=$(copy "$pdisk" "fd$MB$SUFFIX")

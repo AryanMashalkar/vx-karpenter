@@ -12,7 +12,7 @@ concurrency:
 jobs:
   measure:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - name: Probe the host
@@ -72,8 +72,17 @@ jobs:
           vx node list
           echo "######## PATCHED"
           SUFFIX=b bash lazy/measure.sh
+          prev=8
+          for v in "32 8" "2 1"; do
+            set -- $v
+            printf 'Environment=VIRTAX_EARLY_IN_FLIGHT=%s VIRTAX_EARLY_AHEAD=%s\n' "$1" "$2" | sudo tee -a /etc/systemd/system/virtax-storage.service.d/early.conf >/dev/null
+            sudo systemctl daemon-reload; sudo systemctl restart virtax-storage virtax-worker; sleep 20
+            echo "######## PATCHED in flight $1, ahead $2"; cp lazy/results.txt "$HOME/patched-$prev.txt"; prev=$1
+            SUFFIX=v$1 bash lazy/measure.sh
+          done
+          for f in "$HOME"/patched-*.txt; do echo "######## $f"; cat "$f"; done
           echo "######## STOCK, AGAIN FOR COMPARISON"; cat "$HOME/stock.txt"
-          echo "######## PATCHED"; cat lazy/results.txt
+          echo "######## LAST"; cat lazy/results.txt
           sudo journalctl -o cat --no-pager | grep -E 'may be mapped|ahead of their turn|virtax_host|BUG:|Oops' | tail -60
           sudo dmesg | grep -iE 'bug|oops|virtax|soft lockup|hung' | tail -30 || true
       - name: What went wrong
