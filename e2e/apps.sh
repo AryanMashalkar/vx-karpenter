@@ -80,6 +80,7 @@ timed() { # label image port health memory ask
     t=$(now)
     kubectl scale deployment "$d" --replicas 1 >/dev/null
     c=$(first_answer "$t" "$d" "" "$3" "$4" "$6") || fail "$1 run $i: the cold replica does not answer"
+    say "$1 run $i: cold, first answer after kubectl scale: $c s"
     until_ok 600 readied "$d" 1 || fail "$1 run $i: the cold replica is not Ready"
     source=$(ready_pods "$d")
     until_ok 600 pointed_of "$source" || fail "$1 run $i: no point of $source"
@@ -98,7 +99,7 @@ timed() { # label image port health memory ask
   say "$1, kubectl scale to first answer, cold: $(spread "${colds[@]}")"
   say "$1, kubectl scale to first answer, forked: $(spread "${forks[@]}")"
 }
-ai_timed() { timed ai "$AI" 8880 /health 2Gi "$AI_ASK"; }
+ai_timed() { timed ai "$AI" 8880 /health 1536Mi "$AI_ASK"; }
 petclinic_timed() { timed petclinic "$PETCLINIC" 9966 /petclinic/actuator/health 1Gi "$PC_ASK"; }
 
 # A hibernated replica of the AI server is asked the real request through its Service. It is still one replica of its
@@ -106,7 +107,7 @@ petclinic_timed() { timed petclinic "$PETCLINIC" 9966 /petclinic/actuator/health
 ai_wake() {
   local i pod service answer cold took=()
   prime_image "$AI" prime-ai-wake
-  app_deployment dozing 1 'vx-karpenter.dev/sleep-after: "20s"' "$AI" 8880 /health 2Gi
+  app_deployment dozing 1 'vx-karpenter.dev/sleep-after: "20s"' "$AI" 8880 /health 1536Mi
   kubectl apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Service

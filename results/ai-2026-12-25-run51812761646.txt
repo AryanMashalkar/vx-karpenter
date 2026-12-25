@@ -1,0 +1,13 @@
+# Printed by e2e/apps.sh, GitHub Actions run 51812761646, 25 December 2026, branch debug/ai (only the AI server's sections; the AI server in 1.5 GiB). 'ai first answer' PASSED; 'ai wake' FAILED on its second wake.
+ai run 1: cold, first answer after kubectl scale: 249.79 s
+ai run 1: first answer after kubectl scale: cold 249.79 s, forked 9.66 s
+ai run 2: cold, first answer after kubectl scale: 259.47 s
+ai run 2: first answer after kubectl scale: cold 259.47 s, forked 10.30 s
+ai run 3: cold, first answer after kubectl scale: 232.34 s
+ai run 3: first answer after kubectl scale: cold 232.34 s, forked 10.17 s
+ai, kubectl scale to first answer, cold: median 249.79 s, range 232.34 to 259.47 s over 3 runs (249.79 259.47 232.34)
+ai, kubectl scale to first answer, forked: median 10.17 s, range 9.66 to 10.3 s over 3 runs (9.66 10.30 10.17)
+ai first answer: PASSED
+ai wake 1: the hibernated replica dozing-c887bd5c-jtncz was sent a request and answered in 9.52 s: a WAV of 138734 bytes
+FAILED: no answer from the sleeping AI replica
+ai wake: FAILED (the other results do not depend on it)
