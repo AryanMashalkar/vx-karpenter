@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/url"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,6 +33,48 @@ type Collector struct {
 	Dynamic dynamic.Interface
 	Options Options
 	last    Input
+	read    map[string]bool
+}
+
+const (
+	keptRead   = 500 // the newest events kept of all that were listed
+	eventPages = 40  // the most pages of them followed in one read
+)
+
+// newestEvents lists every event, page by page, and gives the newest of those the page can draw, oldest first. The
+// API lists by name, so the first page is not the latest news.
+func newestEvents(ctx context.Context, list func(context.Context, metav1.ListOptions) (*corev1.EventList, error)) ([]corev1.Event, error) {
+	options := metav1.ListOptions{Limit: 500}
+	var kept []corev1.Event
+	for range eventPages {
+		l, err := list(ctx, options)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range l.Items {
+			switch e.InvolvedObject.Kind {
+			case "Node", "Pod", "NodeClaim", "Deployment", "Service", "VirtaxNodeClass":
+				kept = append(kept, e)
+			}
+		}
+		slices.SortStableFunc(kept, func(x, y corev1.Event) int { return eventTime(x).Compare(eventTime(y)) })
+		kept = kept[max(0, len(kept)-keptRead):]
+		if l.Continue == "" {
+			break
+		}
+		options.Continue = l.Continue
+	}
+	return kept, nil
+}
+
+func eventTime(e corev1.Event) time.Time {
+	switch {
+	case !e.LastTimestamp.IsZero():
+		return e.LastTimestamp.Time
+	case !e.EventTime.IsZero():
+		return e.EventTime.Time
+	}
+	return e.CreationTimestamp.Time
 }
 
 // Collect gives what is in the cluster now, and what went wrong in reading it. A kind that the cluster does not know,
@@ -47,27 +90,35 @@ func (c *Collector) Collect(ctx context.Context) (Input, []string) {
 		}
 		return false
 	}
+	if c.read == nil {
+		c.read = map[string]bool{}
+	}
+	known := func(kind string, err error) bool {
+		if ok(kind, err) {
+			c.read[kind] = true
+			return true
+		}
+		return false
+	}
 	core, all := c.Client.CoreV1(), metav1.ListOptions{}
-	if l, err := core.Nodes().List(ctx, all); ok("nodes", err) {
+	if l, err := core.Nodes().List(ctx, all); known("nodes", err) {
 		c.last.Nodes = l.Items
 	}
-	if l, err := core.Pods("").List(ctx, all); ok("pods", err) {
+	if l, err := core.Pods("").List(ctx, all); known("pods", err) {
 		c.last.Pods = l.Items
 	}
 	if l, err := core.Services("").List(ctx, all); ok("services", err) {
 		c.last.Services = l.Items
 	}
-	if l, err := core.Events("").List(ctx, metav1.ListOptions{Limit: 500}); ok("events", err) {
-		c.last.Events = nil
-		for _, e := range l.Items {
-			switch e.InvolvedObject.Kind {
-			case "Node", "Pod", "NodeClaim", "Deployment", "Service", "VirtaxNodeClass":
-				c.last.Events = append(c.last.Events, e)
-			}
-		}
+	if l, err := newestEvents(ctx, core.Events("").List); ok("events", err) {
+		c.last.Events = l
 	}
-	if l, err := c.Dynamic.Resource(nodeClaims).List(ctx, all); ok("node claims", err) {
-		c.last.Claims = l.Items
+	claims, err := c.Dynamic.Resource(nodeClaims).List(ctx, all)
+	if apierrors.IsNotFound(err) {
+		c.read["claims"] = true // there are none to know of yet
+	}
+	if ok("node claims", err) {
+		c.last.Claims, c.read["claims"] = claims.Items, true
 	}
 	if l, err := c.Dynamic.Resource(nodeClasses).List(ctx, all); ok("node classes", err) {
 		c.last.Classes = l.Items
@@ -78,6 +129,7 @@ func (c *Collector) Collect(ctx context.Context) (Input, []string) {
 	} else if apierrors.IsNotFound(err) {
 		c.last.Deployment = nil
 	}
+	c.last.Unread = map[string]bool{"nodes": !c.read["nodes"], "pods": !c.read["pods"], "claims": !c.read["claims"]}
 	return c.last, problems
 }
 

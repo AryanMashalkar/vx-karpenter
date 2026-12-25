@@ -22,7 +22,8 @@ type Options struct {
 	Deployment  string
 	MaxReplicas int32
 	VirtualNode string
-	Started     time.Time // what was made well before this is timed by the API's own times, to the second
+	Started     time.Time     // what was made well before this is timed by the API's own times, to the second
+	Every       time.Duration // how often the cluster is read, for the page to say
 }
 
 // Input is what was read from the cluster.
@@ -34,6 +35,9 @@ type Input struct {
 	Services   []corev1.Service
 	Events     []corev1.Event
 	Deployment *appsv1.Deployment
+	// Unread names the kinds ("nodes", "claims", "pods") that have never yet been listed: what is found of them
+	// later was not necessarily made while we watched.
+	Unread map[string]bool
 }
 
 // Mark is when something happened: At in Unix milliseconds, Source "seen" (this program saw it change) or "api" (a
@@ -51,6 +55,7 @@ type Cluster struct {
 	Replicas    int32  `json:"replicas"`
 	MaxReplicas int32  `json:"maxReplicas"`
 	VirtualNode string `json:"virtualNode"`
+	PollMillis  int64  `json:"pollMs,omitempty"` // how often the cluster is read
 }
 
 type Point struct {
@@ -136,10 +141,12 @@ type Assembler struct {
 	options Options
 	mu      sync.Mutex
 	seen    map[string]*history // by kind and UID or name
-	read    bool                // whether there has been a first read
+	read    map[string]bool     // the kinds that have been read at least once
 }
 
-func NewAssembler(o Options) *Assembler { return &Assembler{options: o, seen: map[string]*history{}} }
+func NewAssembler(o Options) *Assembler {
+	return &Assembler{options: o, seen: map[string]*history{}, read: map[string]bool{}}
+}
 
 // How far the API server's clock may be from ours, and how long after the start a kind may first be readable.
 const skew = time.Minute
@@ -151,12 +158,12 @@ type history struct {
 
 // marks keeps the first time each mark of an object was seen. api holds the marks that have happened, with the
 // API's time for each, which may be zero where the API keeps none.
-func (a *Assembler) marks(key string, created, now time.Time, api map[string]time.Time, live map[string]bool) Marks {
+func (a *Assembler) marks(kind, key string, created, now time.Time, api map[string]time.Time, live map[string]bool) Marks {
 	live[key] = true
 	kept := a.seen[key]
 	if kept == nil {
 		// One that was not there at the first read, and is not old either.
-		kept = &history{marks: Marks{}, fresh: a.read && !created.Before(a.options.Started.Add(-skew))}
+		kept = &history{marks: Marks{}, fresh: a.read[kind] && !created.Before(a.options.Started.Add(-skew))}
 		a.seen[key] = kept
 	}
 	for name, t := range api {
@@ -165,7 +172,7 @@ func (a *Assembler) marks(key string, created, now time.Time, api map[string]tim
 		}
 		if kept.fresh || t.IsZero() {
 			// An old object with no time for this is timed only if it changes while watched.
-			if !kept.fresh && !a.read {
+			if !kept.fresh && !a.read[kind] {
 				continue
 			}
 			kept.marks[name] = Mark{now.UnixMilli(), "seen"}
@@ -183,7 +190,7 @@ func (a *Assembler) Assemble(in Input, now time.Time) State {
 	live := map[string]bool{}
 	o := a.options
 	s := State{
-		Cluster: Cluster{Namespace: o.Namespace, Deployment: o.Deployment, MaxReplicas: o.MaxReplicas, VirtualNode: o.VirtualNode},
+		Cluster: Cluster{Namespace: o.Namespace, Deployment: o.Deployment, MaxReplicas: o.MaxReplicas, VirtualNode: o.VirtualNode, PollMillis: o.Every.Milliseconds()},
 		Points:  []Point{}, Nodes: []Node{}, Claims: []Claim{}, Pods: []Pod{}, Services: []Service{}, Events: []Event{},
 	}
 	if in.Deployment != nil && in.Deployment.Spec.Replicas != nil {
@@ -214,7 +221,7 @@ func (a *Assembler) Assemble(in Input, now time.Time) State {
 		}
 		out := Claim{Name: c.GetName(), Deleting: c.GetDeletionTimestamp() != nil}
 		out.Node, _, _ = unstructured.NestedString(c.Object, "status", "nodeName")
-		out.Marks = a.marks("claim/"+c.GetName()+"/"+string(c.GetUID()), made, now, api, live)
+		out.Marks = a.marks("claims", "claim/"+c.GetName()+"/"+string(c.GetUID()), made, now, api, live)
 		s.Claims = append(s.Claims, out)
 	}
 	for _, n := range in.Nodes {
@@ -238,7 +245,7 @@ func (a *Assembler) Assemble(in Input, now time.Time) State {
 				api["ready"] = c.LastTransitionTime.Time
 			}
 		}
-		out.Marks = a.marks("node/"+n.Name+"/"+string(n.UID), n.CreationTimestamp.Time, now, api, live)
+		out.Marks = a.marks("nodes", "node/"+n.Name+"/"+string(n.UID), n.CreationTimestamp.Time, now, api, live)
 		s.Nodes = append(s.Nodes, out)
 	}
 	for _, p := range in.Pods {
@@ -273,7 +280,12 @@ func (a *Assembler) Assemble(in Input, now time.Time) State {
 				out.Reason = w.Reason
 			}
 		}
-		out.Marks = a.marks("pod/"+string(p.UID), p.CreationTimestamp.Time, now, api, live)
+		// After a restart, Running and Ready are the latest ones: no time from creation can be told by them.
+		out.Marks = a.marks("pods", "pod/"+string(p.UID), p.CreationTimestamp.Time, now, api, live)
+		if out.Restarts > 0 {
+			delete(out.Marks, "running")
+			delete(out.Marks, "ready")
+		}
 		s.Pods = append(s.Pods, out)
 	}
 	for _, svc := range in.Services {
@@ -326,7 +338,9 @@ func (a *Assembler) Assemble(in Input, now time.Time) State {
 		return cmp.Or(cmp.Compare(x.Namespace, y.Namespace), cmp.Compare(x.Name, y.Name))
 	})
 	maps.DeleteFunc(a.seen, func(k string, _ *history) bool { return !live[k] })
-	a.read = true
+	for _, kind := range []string{"nodes", "claims", "pods"} {
+		a.read[kind] = a.read[kind] || !in.Unread[kind]
+	}
 	return s
 }
 

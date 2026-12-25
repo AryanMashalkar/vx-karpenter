@@ -145,8 +145,11 @@ func TestAssemblePods(t *testing.T) {
 	if !by["m"].Machine || by["a"].Machine {
 		t.Error("only pods of the virtual node are machines")
 	}
-	if by["a"].Restarts != 2 || by["a"].Marks["running"].At != at(4).UnixMilli() || by["a"].Marks["ready"].At != at(5).UnixMilli() {
-		t.Errorf("pod a: %+v", by["a"])
+	steady := pod("vx-demo", "s", "n1", corev1.PodRunning, true, nil)
+	steady.Status.ContainerStatuses[0].RestartCount = 0
+	one := NewAssembler(options()).Assemble(Input{Pods: []corev1.Pod{steady}}, t0.Add(time.Minute)).Pods[0]
+	if by["a"].Restarts != 2 || one.Marks["running"].At != at(4).UnixMilli() || one.Marks["ready"].At != at(5).UnixMilli() {
+		t.Errorf("pods: %+v %+v", by["a"], one)
 	}
 	// Nothing of a pod's environment leaves the server.
 	if got := jsonOf(t, s); contains(got, "hunter2") {

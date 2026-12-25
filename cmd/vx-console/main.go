@@ -117,7 +117,7 @@ func serve(ctx context.Context, args []string) error {
 	if *hosts != "" {
 		allowed = append(allowed, strings.Split(*hosts, ",")...)
 	}
-	options := console.Options{Namespace: *namespace, Deployment: *deployment, MaxReplicas: int32(*replicas), VirtualNode: *node, Started: time.Now()}
+	options := console.Options{Namespace: *namespace, Deployment: *deployment, MaxReplicas: int32(*replicas), VirtualNode: *node, Started: time.Now(), Every: *every}
 	server := &console.Server{Token: token, Options: options, Hosts: allowed, Client: client,
 		Images: strings.Split(*images, ","), MaxVMs: *machines, Timeout: 30 * time.Second,
 		Exec: console.PodExec(config, client), Web: web.Files()}

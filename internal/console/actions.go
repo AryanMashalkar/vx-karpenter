@@ -225,31 +225,33 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	out := &capped{}
 	code, err := s.Exec(ctx, s.Options.Namespace, in.Pod, []string{"sh", "-c", in.Command}, out)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			err = errors.New("the command did not end in time")
-		}
+	output := out.String()
+	switch {
+	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		// What it printed until then is what there is to see; 124 is what timeout(1) exits with.
+		code, output = 124, output+"\n… the command did not end in time\n"
+	case err != nil:
 		failed(w, err)
 		return
 	}
-	s.done(w, started, action{Kind: "exec", Pod: s.Options.Namespace + "/" + in.Pod, Command: in.Command, Output: out.String(), Code: code})
+	s.done(w, started, action{Kind: "exec", Pod: s.Options.Namespace + "/" + in.Pod, Command: in.Command, Output: output, Code: code})
 }
 
-// capped keeps the first part of what is written to it. It takes writes of stdout and stderr at once.
+// capped keeps the newest part of what is written to it. It takes writes of stdout and stderr at once.
 type capped struct {
 	mu  sync.Mutex
-	b   strings.Builder
+	b   []byte
 	cut bool
 }
 
 func (c *capped) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	room := mostShown - c.b.Len()
-	if len(p) > room {
+	c.b = append(c.b, p...)
+	if over := len(c.b) - mostShown; over > 0 {
 		c.cut = true
+		c.b = c.b[:copy(c.b, c.b[over:])]
 	}
-	c.b.Write(p[:min(len(p), max(room, 0))])
 	return len(p), nil
 }
 
@@ -257,7 +259,7 @@ func (c *capped) String() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.cut {
-		return c.b.String() + "\n… (cut)"
+		return "… (earlier output cut)\n" + string(c.b)
 	}
-	return c.b.String()
+	return string(c.b)
 }
