@@ -6,6 +6,8 @@ Both parts:
 - Two clusters on one virtax account should not be given the same `CLUSTER_NAME`. Pod machines, boot disks and public
   ports are still told apart by the `kube-system` UID; nodes' machines and volume disks are not.
 - A forked pod has the first replica's memory. Who is kept from it, and who is not, is in [Forked pods](forking.md).
+- virtax places a copy by the memory it declares, not by the memory it shares. Forked replicas use much less host memory
+  than cold ones, but a server holds no more of them: each needs room for its full memory limit.
 - The programs hold a virtax API key. Machines are given unrestricted egress.
 
 Autoscaler:
