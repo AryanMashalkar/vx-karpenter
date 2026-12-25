@@ -1,4 +1,4 @@
-# Tests and numbers
+# Mitosis: tests and numbers
 
 Unit tests: `go test ./internal/... ./cmd/...`, and `npm test` in `web/`.
 

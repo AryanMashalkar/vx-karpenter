@@ -1,6 +1,14 @@
-# vx-karpenter
+# Mitosis: Kubernetes pods that divide instead of booting
 
-**Kubernetes replicas forked from a running, warmed-up pod on [virtax](https://docs.virtax.dev): they do not start up again.**
+## Your app takes a minute to start. Now copy it in 2 seconds.
+
+**For teams whose pods are slow to warm up:** they load, compute or compile before they can serve, and every new
+replica does it all again. Mitosis starts one the slow way, then copies it, warm memory and all. It runs on k3s on
+[virtax](https://docs.virtax.dev). The repository and code name is `vx-karpenter`.
+
+![Time-lapse of the replay's race: one forked replica is Ready in 1.72 s while a cold start runs to 56.82 s](docs/race.webp)
+
+*Time-lapse, drawn from the measured times: real time for the first 3 s after the scale, then 40× faster. The flight and glow are illustration.*
 
 | One replica alone | Demo app, Ready after the scale (median of 3 runs) | Spring PetClinic REST, public image (one run) |
 |---|---|---|
@@ -27,7 +35,11 @@ taken 265 MiB and 4 cold replicas 1558 MiB ([a later run](results/fork-2026-12-2
 such replica grew the host's disk use by 57 MiB; its effect on available memory was too small to read) and the first
 replica of each.
 
-![The console's race: one forked replica Ready in 1.72 s against 56.82 s cold](docs/race.jpg)
+**How it works**
+
+1. Annotate a Deployment's pod template `vx-karpenter.dev/fork: "true"`.
+2. The first replica to pass its `readinessProbe` is captured, memory and disk, as a virtax point.
+3. Replicas made after that are restored from the point: they carry on where it was instead of starting up.
 
 ## Try it
 
@@ -56,8 +68,8 @@ spec:
 
 ## What upstream Kubernetes does not do
 
-In upstream Kubernetes a new replica is started from its image: it boots, loads, computes and compiles what its
-siblings already have in memory, and pays for that memory again. The kubelet can
+In upstream Kubernetes a new replica is started from its image, redoes its siblings' work and pays for that memory
+again. The kubelet can
 [write a container's checkpoint](https://kubernetes.io/docs/reference/node/kubelet-checkpoint-api) to a file, for
 forensics, and a pod-level checkpoint and restore is an [alpha proposal](https://www.kubernetes.dev/resources/keps/5823/);
 a Deployment does not make its replicas from either. virtax captures a whole running machine, memory and disk, as a
@@ -136,11 +148,10 @@ flowchart LR
 
 ## Why it needs virtax
 
-- **Points.** virtax captures a running machine's memory and disks, and makes new machines that carry on from there.
-  A restored node does not boot, start a kernel or pull the images it already had.
-- **Machines from OCI images** with their own kernels, so a pod can be a machine.
-- **One API** for machines, disks, public ports, and running commands and writing files in a machine. The last two are
-  how a new node is handed its join token and how `kubectl exec` works.
+**Points** capture a running machine's memory and disks, and new machines carry on from there: a restored node does not
+boot or pull the images it had. **Machines from OCI images** have their own kernels, so a pod can be a machine. **One
+API** covers machines, disks, public ports, and running commands and writing files in a machine, which is how a new node
+gets its join token and how `kubectl exec` works.
 
 ## Quickstart
 
@@ -164,10 +175,8 @@ Then [install pods as machines](docs/pods.md), or [the autoscaler](docs/autoscal
 
 ## Layout
 
-`cmd/` the four programs and the demo `vx-warm`; `web/` the console's page; `internal/console` its server; `internal/provider` Karpenter's CloudProvider; `internal/point` making a point;
-`internal/nodeclass` the class's status; `internal/pods`, `internal/mesh`, `internal/lb`, `internal/csi` the second
-part; `internal/virtax` the virtax calls; `deploy/` manifests. `proto/` holds virtax's API definitions (Apache-2.0, see
-`proto/LICENSE`); `hack/gen.sh` generates `internal/pb` from them.
+`cmd/` the four programs and the demo `vx-warm`; `web/` the console's page; `internal/` the server, provider, pods and
+virtax calls; `deploy/` manifests; `proto/` virtax's API definitions (see `proto/LICENSE`; `hack/gen.sh` generates from them).
 
 ## License
 

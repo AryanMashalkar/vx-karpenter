@@ -1,4 +1,4 @@
-# Upgrading
+# Mitosis: upgrading
 
 - Apply `deploy/install.yaml` again for the admission policy `vx-karpenter-fork` (Kubernetes 1.30 or later). From then
   on only the ReplicaSet controller can make a pod annotated `vx-karpenter.dev/fork: "true"`: a bare pod with the

@@ -1,4 +1,4 @@
-# Forked pods
+# Mitosis: forked pods
 
 A replica can start warm: annotate a Deployment's **pod template** with `vx-karpenter.dev/fork: "true"`. The first
 replica that passes its `readinessProbe` is captured as a virtax point, memory and disk, and every replica of the same

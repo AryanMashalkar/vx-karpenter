@@ -334,7 +334,7 @@ export function createRace({ reduced = false, onTour, onClose }) {
   const tour = h('button', { onclick: () => onTour() }, 'Second part: a recorded console tour');
   const buttons = h('div', { class: 'r-buttons', hidden: true }, again, look, tour);
   const what = h('span', {});
-  const run = h('p', { class: 'r-run' }, h('b', {}, `Measured · run ${data.run} · ${data.date}`), what);
+  const run = h('p', { class: 'r-run' }, h('b', {}, `Mitosis · measured · run ${data.run} · ${data.date}`), what);
   const root = h('section', { id: 'race', 'aria-label': 'Cold starts against forked replicas' },
     canvas, run, left.el, right.el, middle.el, speed, h('div', { class: 'r-words' }, caption, note, buttons), skip);
   document.body.append(root);

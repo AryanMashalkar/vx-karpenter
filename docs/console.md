@@ -1,4 +1,4 @@
-# The console (`vx-console`)
+# Mitosis: the console (`vx-console`)
 
 A web page that shows the cluster as a 3D world: the point as a crystal, nodes restored from it flying out and thawing
 as they join, pods on them, pod machines in a ring of their own, Services sending to their pods, and each restore timed
