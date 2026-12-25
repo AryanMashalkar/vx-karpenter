@@ -190,7 +190,7 @@ until_ok 60 readied warm 1 || fail "the replica left over is not Ready"
 free -m
 if [[ -z ${BURST:-} ]]; then
   # 3 GiB are left alone, and 700 MiB allowed for each replica: more than one has been seen to need.
-  BURST=$(awk '/^MemAvailable:/{n=int(($2/1024-3000)/700); print n<4?4:n>12?12:n}' /proc/meminfo)
+  BURST=$(awk '/^MemAvailable:/{n=int(($2/1024-3000)/700); print (n<4 ? 4 : (n>12 ? 12 : n))}' /proc/meminfo)
 fi
 N=$BURST
 say "burst of $N replicas; each may use 768 MiB, the host has $(free -m | awk '/^Mem:/{print $7" of "$2}') MiB available"
