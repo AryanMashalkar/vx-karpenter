@@ -8,6 +8,7 @@ package pods
 // the machine that was captured, so a restart of this program forgets none of it.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -18,8 +19,10 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
 )
@@ -29,6 +32,10 @@ const ForkAnnotation = "vx-karpenter.dev/fork"
 
 // A point that is still not ready after this long is taken to be stuck.
 const captureLongest = 10 * time.Minute
+
+// A pod is captured only this soon after its machine started: one that has run for longer has done work, and holds
+// state, that its copies must not be given.
+const captureWithin = 10 * time.Minute
 
 // Points is what forking needs of virtax.
 type Points interface {
@@ -50,6 +57,8 @@ type Forking struct {
 	// Original gives the pod as the API server has it: the one virtual-kubelet hands over no longer says where the
 	// values of its environment come from.
 	Original func(ctx context.Context, namespace, name string) (*corev1.Pod, error)
+	// ReplicaSet gives the ReplicaSet a pod says it is of.
+	ReplicaSet func(ctx context.Context, namespace, name string) (*appsv1.ReplicaSet, error)
 	// Event, if set, records a Kubernetes event on the pod.
 	Event func(pod *corev1.Pod, warning bool, reason, message string)
 	// Patience is how long a restored machine has to be Ready before it is made anew from its image.
@@ -108,6 +117,32 @@ func (p *Provider) unforkable(pod *corev1.Pod) string {
 	return ""
 }
 
+// notOwned says why the pod, which names a ReplicaSet as its controller, is not taken to be one of its replicas, or
+// nothing. Whoever may create pods can write any owner into one, so the ReplicaSet itself is read. This does not stop
+// someone who copies its labels and template too.
+func (p *Provider) notOwned(ctx context.Context, pod *corev1.Pod) string {
+	o := controller(pod)
+	if o.APIVersion != "apps/v1" {
+		return "its controller is not an apps/v1 ReplicaSet"
+	}
+	rs, err := p.Forking.ReplicaSet(ctx, pod.Namespace, o.Name)
+	if err != nil {
+		return "its ReplicaSet cannot be read: " + err.Error()
+	}
+	if rs.UID != o.UID {
+		return "the ReplicaSet of that name has another UID than it names"
+	}
+	selector, err := metav1.LabelSelectorAsSelector(rs.Spec.Selector)
+	if err != nil || selector.Empty() || !selector.Matches(labels.Set(pod.Labels)) {
+		return "its labels do not match its ReplicaSet's selector"
+	}
+	account := func(name string) string { return cmp.Or(name, "default") }
+	if account(pod.Spec.ServiceAccountName) != account(rs.Spec.Template.Spec.ServiceAccountName) {
+		return "its serviceAccountName is not that of its ReplicaSet's template"
+	}
+	return ""
+}
+
 var serviceLink = regexp.MustCompile(`^_(SERVICE_HOST|SERVICE_PORT(_[A-Z0-9_]+)?|PORT(_[0-9]+_(TCP|UDP|SCTP)(_(PROTO|PORT|ADDR))?)?)$`)
 
 // forkOf says which pods' memory this pod may be given. pod is as handed to the provider, with its environment filled
@@ -156,7 +191,11 @@ func (p *Provider) boot(ctx context.Context, pod *corev1.Pod, w virtax.Workload)
 		log.Printf("pod %s: not forked, as the API server's pod cannot be read: %v", key(pod.Namespace, pod.Name), err)
 		return p.machines.Run(ctx, w)
 	}
-	if why := p.unforkable(original); why != "" {
+	why := p.unforkable(original)
+	if why == "" {
+		why = p.notOwned(ctx, original)
+	}
+	if why != "" {
 		p.mu.Lock()
 		said := p.refused[pod.UID]
 		p.refused[pod.UID] = true
@@ -211,6 +250,9 @@ func (p *Provider) boot(ctx context.Context, pod *corev1.Pod, w virtax.Workload)
 func (p *Provider) warm(k string, made uint64) {
 	pod := p.current(k, made)
 	if p.Forking == nil || pod == nil || !wantsFork(pod) || restarts(pod) > 0 {
+		return
+	}
+	if s := pod.Status.ContainerStatuses; len(s) == 0 || s[0].State.Running == nil || p.now().Sub(s[0].State.Running.StartedAt.Time) > captureWithin {
 		return
 	}
 	p.mu.Lock()
@@ -283,11 +325,16 @@ func (p *Provider) capture(pod *corev1.Pod) {
 		id, p.now().Sub(start).Seconds())
 }
 
-// watchCopy makes a restored machine that does not become Ready anew from the image, and drops its point.
+// watchCopy makes a restored machine that has not been Ready after patience anew from the image, and drops its point.
+// One that has been Ready once is left to its probes.
 func (p *Provider) watchCopy(k string, made uint64, point string, patience time.Duration) {
 	time.Sleep(patience)
+	p.mu.Lock()
+	wasReady := p.copyReady[made]
+	delete(p.copyReady, made)
+	p.mu.Unlock()
 	pod := p.current(k, made)
-	if pod == nil || (len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].Ready) {
+	if pod == nil || wasReady {
 		return
 	}
 	// A virtax that cannot be reached says nothing of the point.

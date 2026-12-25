@@ -7,7 +7,8 @@ package pods
 // were sent to (see cmd/vx-mesh "watch"), and this program wakes them. The first packet is lost and sent again by
 // the sender's TCP, so a caller sees a slower answer, not an error.
 //
-// While it sleeps a pod stays Running and Ready, so it stays among its Service's endpoints, and it is not probed.
+// While it sleeps a pod stays Running and Ready, so it stays among its Service's endpoints, and it is not probed. A
+// pod with a connection open to it is not idle: the watcher counts it as sent to.
 
 import (
 	"context"
@@ -144,6 +145,18 @@ func (p *Provider) Rest(watched time.Time) {
 	} else if p.unwatched.IsZero() {
 		p.unwatched = now
 	}
+	// A pod that may no longer sleep is not watched, and nothing sent to it would wake it.
+	for _, pod := range p.pods {
+		if sleepAfter(pod) > 0 || finished(pod) {
+			continue
+		}
+		switch p.naps[pod.UID] {
+		case asleep:
+			p.rouse(pod.DeepCopy())
+		case dozing:
+			p.naps[pod.UID] = roused
+		}
+	}
 	for _, pod := range p.sleepers() {
 		uid := pod.UID
 		if watched.IsZero() {
@@ -152,7 +165,7 @@ func (p *Provider) Rest(watched time.Time) {
 			}
 			continue
 		}
-		if p.naps[uid] != 0 {
+		if p.naps[uid] != 0 || p.deleting[uid] {
 			continue
 		}
 		since, known := p.seen[uid]

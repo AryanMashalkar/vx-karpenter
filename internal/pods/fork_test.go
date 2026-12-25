@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -99,13 +100,24 @@ func replica(name, uid string, change ...func(*corev1.Pod)) *corev1.Pod {
 	p := pod()
 	p.Name, p.UID = name, types.UID(uid)
 	p.Annotations = map[string]string{ForkAnnotation: "true"}
-	p.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web-abc", UID: "rs-1", Controller: new(true)}}
+	p.Labels = map[string]string{"app": "web"}
+	p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "web-abc", UID: "rs-1", Controller: new(true)}}
 	p.Spec.RestartPolicy = corev1.RestartPolicyAlways
 	p.Spec.Containers[0].ReadinessProbe = command("ok")
 	for _, c := range change {
 		c(p)
 	}
 	return p
+}
+
+// replicaSets is what the API server has: web-abc and web-def, of the pods labelled app=web.
+func replicaSets(_ context.Context, namespace, name string) (*appsv1.ReplicaSet, error) {
+	uid, ok := map[string]types.UID{"web-abc": "rs-1", "web-def": "rs-2"}[name]
+	if !ok {
+		return nil, errors.New("no such ReplicaSet")
+	}
+	return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, UID: uid},
+		Spec: appsv1.ReplicaSetSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}}}}, nil
 }
 
 type forked struct {
@@ -122,6 +134,7 @@ func forking(t *testing.T) *forked {
 	out := &forked{Provider: p, f: f}
 	originals := map[string]*corev1.Pod{}
 	p.Forking = &Forking{Points: f, Patience: time.Hour,
+		ReplicaSet: replicaSets,
 		Original: func(_ context.Context, _, name string) (*corev1.Pod, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -208,7 +221,7 @@ func TestAReadyReplicaIsCapturedAndTheNextIsRestoredFromIt(t *testing.T) {
 func TestMemoryNeverCrossesNamespacesTemplatesOrControllers(t *testing.T) {
 	for name, change := range map[string]func(*corev1.Pod){
 		"namespace":  func(q *corev1.Pod) { q.Namespace = "other" },
-		"controller": func(q *corev1.Pod) { q.OwnerReferences[0].UID = "rs-2" },
+		"controller": func(q *corev1.Pod) { q.OwnerReferences[0].Name, q.OwnerReferences[0].UID = "web-def", "rs-2" },
 		"image":      func(q *corev1.Pod) { q.Spec.Containers[0].Image = "nginx:1.30" },
 		"env":        func(q *corev1.Pod) { q.Spec.Containers[0].Env[0].Value = "rotated" },
 		"memory": func(q *corev1.Pod) {
@@ -368,5 +381,88 @@ func TestPointsOfTemplatesWithNoPodsAreDropped(t *testing.T) {
 	}
 	if got := strings.Join(p.f.dropped, " "); got != "gone elsewhere failed" {
 		t.Fatal(got)
+	}
+}
+
+// Anyone who may create pods can write any owner into one.
+func TestAPodThatOnlyClaimsAReplicaSetIsNotForked(t *testing.T) {
+	for why, change := range map[string]func(*corev1.Pod){
+		"apps/v1":            func(q *corev1.Pod) { q.OwnerReferences[0].APIVersion = "example.com/v1" },
+		"no such ReplicaSet": func(q *corev1.Pod) { q.OwnerReferences[0].Name = "web-xyz" },
+		"UID":                func(q *corev1.Pod) { q.OwnerReferences[0].UID = "rs-2" },
+		"selector":           func(q *corev1.Pod) { q.Labels = map[string]string{"app": "other"} },
+		"serviceAccountName": func(q *corev1.Pod) { q.Spec.ServiceAccountName = "admin" },
+	} {
+		t.Run(why, func(t *testing.T) {
+			p := forking(t)
+			p.create(t, replica("web-a", "aaaaaaaa-1"))
+			eventually(t, func() bool { return p.captures() == 1 })
+			p.create(t, replica("web-b", "bbbbbbbb-2", change))
+			if p.f.count(func() int { return len(p.f.restored) }) != 0 || p.f.runs() != 2 {
+				t.Fatalf("restored %v", p.f.restored)
+			}
+			if said := p.said("ForkRefused"); !strings.Contains(said, why) {
+				t.Fatalf("%q", said)
+			}
+		})
+	}
+	// Unnamed, a service account is "default".
+	p := forking(t)
+	if why := p.notOwned(context.Background(), replica("a", "1", func(q *corev1.Pod) { q.Spec.ServiceAccountName = "default" })); why != "" {
+		t.Fatal(why)
+	}
+}
+
+func TestACopyThatHasBeenReadyIsNotMadeAnewForFailingLater(t *testing.T) {
+	p := forking(t)
+	p.create(t, replica("web-a", "aaaaaaaa-1"))
+	eventually(t, func() bool { return p.captures() == 1 })
+	p.Forking.Patience = 200 * time.Millisecond
+	p.create(t, replica("web-b", "bbbbbbbb-2"))
+	isReady := func() bool {
+		q, _ := p.GetPod(context.Background(), "default", "web-b")
+		return q.Status.ContainerStatuses[0].Ready
+	}
+	eventually(t, isReady)
+	p.f.set(func() { p.f.probe = func([]string) (int, error) { return 1, nil } })
+	eventually(t, func() bool { return !isReady() })
+	time.Sleep(300 * time.Millisecond)
+	if p.f.runs() != 1 || p.f.count(func() int { return len(p.f.dropped) }) != 0 {
+		t.Fatalf("ran %d, dropped %v", p.f.runs(), p.f.dropped)
+	}
+}
+
+func TestAPodThatStartedLongAgoIsNotCaptured(t *testing.T) {
+	p := forking(t)
+	p.now = func() time.Time { return time.Now().Add(captureWithin + time.Minute) }
+	p.create(t, replica("web-a", "aaaaaaaa-1"))
+	eventually(t, func() bool {
+		q, _ := p.GetPod(context.Background(), "default", "web-a")
+		return q.Status.ContainerStatuses[0].Ready
+	})
+	time.Sleep(30 * time.Millisecond)
+	if p.captures() != 0 {
+		t.Fatal("captured")
+	}
+}
+
+// What it has served and kept since it was Ready would be given to every copy.
+func TestAPodThatWasReadyBeforeARestartIsNotCaptured(t *testing.T) {
+	p := forking(t)
+	q := replica("web-a", "aaaaaaaa-1")
+	q.Spec.NodeName = "virtax"
+	q.Status = status(q, virtax.State{Running: true, Address: "10.1.0.5"})
+	setReady(&q.Status, true)
+	p.original(q)
+	labels := forkOf(q, q, "net1").Labels()
+	p.f.set(func() { p.f.ran = []virtax.Workload{{Name: MachineName(q), Labels: labels}} })
+	eventually(t, func() bool { s, _ := p.f.States(context.Background()); return len(s) == 1 })
+	if err := p.Recover(context.Background(), "virtax", []corev1.Pod{*q}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.DeletePod(context.Background(), q) })
+	time.Sleep(50 * time.Millisecond)
+	if p.captures() != 0 {
+		t.Fatal("captured")
 	}
 }

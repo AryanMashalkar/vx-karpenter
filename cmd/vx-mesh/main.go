@@ -61,9 +61,9 @@ func serveRelay(services string) error {
 }
 
 func serveWatch() error {
-	token := os.Getenv(mesh.TokenEnv)
+	token := os.Getenv(mesh.WatchTokenEnv)
 	if token == "" {
-		return fmt.Errorf("%s is not set", mesh.TokenEnv)
+		return fmt.Errorf("%s is not set", mesh.WatchTokenEnv)
 	}
 	address, err := nodeAddress(os.Getenv("HOST_IP"), mesh.WatchPort)
 	if err != nil {

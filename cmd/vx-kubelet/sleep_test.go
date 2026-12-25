@@ -10,9 +10,13 @@ import (
 
 func TestEveryRealNodeMustBeWatched(t *testing.T) {
 	node := func(name string, taints ...corev1.Taint) corev1.Node {
-		return corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: corev1.NodeSpec{Taints: taints}}
+		return corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: corev1.NodeSpec{Taints: taints},
+			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
 	}
-	nodes := realNodes([]corev1.Node{node("a"), node("virtax", corev1.Taint{Key: taint}), node("b")})
+	// A node that is not Ready runs no watcher, and is not waited for.
+	down, silent := node("down"), node("silent")
+	down.Status.Conditions[0].Status, silent.Status.Conditions = corev1.ConditionUnknown, nil
+	nodes := realNodes([]corev1.Node{node("a"), node("virtax", corev1.Taint{Key: taint}), node("b"), down, silent})
 	if !slices.Equal(nodes, []string{"a", "b"}) {
 		t.Fatal(nodes)
 	}

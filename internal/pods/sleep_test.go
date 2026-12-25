@@ -264,3 +264,73 @@ func TestOnlyKeptProgramsWithASensibleTimeSleep(t *testing.T) {
 		t.Error("a job sleeps")
 	}
 }
+
+// removeAnnotation is what UpdatePod is given when the annotation is taken off.
+func (r *rested) removeAnnotation(t *testing.T) *corev1.Pod {
+	t.Helper()
+	q, _ := r.GetPod(context.Background(), "default", "web")
+	q.Annotations = nil
+	if err := r.UpdatePod(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+func TestASleepingPodWhoseAnnotationIsRemovedIsWoken(t *testing.T) {
+	r := restful(t)
+	r.sleep(t)
+	r.removeAnnotation(t)
+	r.Sync(context.Background())
+	if s, _ := state(r.Provider); s.Phase != corev1.PodRunning || !ready(r.Provider) {
+		t.Fatalf("%+v", s)
+	}
+	r.Rest(r.since)
+	eventually(t, func() bool { return r.nap() == 0 })
+	if said := r.s.said(); said[len(said)-1] != "wake" {
+		t.Fatal(said)
+	}
+}
+
+func TestAnAnnotationRemovedWhileGoingToSleepWakesItAfterwards(t *testing.T) {
+	r := restful(t)
+	r.s.hold = make(chan struct{})
+	r.Rest(r.since)
+	r.later(31 * time.Second)
+	r.Rest(r.since)
+	r.removeAnnotation(t)
+	r.Rest(time.Time{})
+	close(r.s.hold)
+	eventually(t, func() bool { return r.nap() == 0 && len(r.s.said()) == 2 })
+}
+
+func TestARestartedProgramWakesASleeperThatLostItsAnnotation(t *testing.T) {
+	r := restful(t)
+	r.sleep(t)
+	q := r.removeAnnotation(t)
+	q.Spec.NodeName = "virtax"
+	again := New(r.s.fake, "net1", claims{})
+	again.Sleeping = &Sleeping{Machines: r.s}
+	again.Retry, again.second = time.Millisecond, time.Millisecond
+	if err := again.Recover(context.Background(), "virtax", []corev1.Pod{*q}); err != nil {
+		t.Fatal(err)
+	}
+	again.Rest(time.Now())
+	eventually(t, func() bool { return !again.napping(q.UID) })
+	again.DeletePod(context.Background(), q)
+}
+
+// Deleting takes the grace period, during which it must not be put to sleep.
+func TestAPodBeingDeletedIsNotPutToSleep(t *testing.T) {
+	r := restful(t)
+	r.Rest(r.since)
+	r.s.fake.set(func() { r.s.fake.deleteFail = 1 })
+	q, _ := r.GetPod(context.Background(), "default", "web")
+	if err := r.DeletePod(context.Background(), q); err == nil {
+		t.Fatal("deleted")
+	}
+	r.later(time.Hour)
+	r.Rest(r.since)
+	if r.nap() != 0 {
+		t.Fatal("asleep while being deleted")
+	}
+}

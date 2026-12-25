@@ -1,22 +1,30 @@
 package mesh
 
 import (
+	"fmt"
 	"net"
 	"slices"
+	"time"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 )
 
 // NewCounters counts with one nftables rule for each address, where packets are forwarded or sent by this node: after
-// kube-proxy has changed a Service's address to a pod's.
-func NewCounters() Counters { return &counters{last: map[string]uint64{}} }
+// kube-proxy has changed a Service's address to a pod's. Connections open to an address, as the node's connection
+// tracking has them, count too: a request that is being worked on sends nothing.
+func NewCounters() Counters { return &counters{last: map[string]uint64{}, every: time.Second} }
 
 type counters struct {
 	addresses []string
 	table     *nftables.Table
 	chains    []*nftables.Chain
 	last      map[string]uint64 // packets, by address
+
+	// The connection table is read this often, not at every Beat.
+	every time.Duration
+	read  time.Time
+	open  map[string]bool // addresses with a connection open
 }
 
 func (n *counters) Watch(addresses []string) error {
@@ -64,8 +72,10 @@ func (n *counters) Seen() ([]string, error) {
 	total := map[string]uint64{}
 	for _, chain := range n.chains {
 		rules, err := c.GetRules(n.table, chain)
-		if err != nil {
-			return nil, err
+		// The rules are gone, as after a firewall was reloaded: the next Watch makes them again.
+		if err != nil || len(rules) != len(n.addresses) {
+			n.table = nil
+			return nil, nil
 		}
 		for _, r := range rules {
 			for _, e := range r.Exprs {
@@ -75,9 +85,17 @@ func (n *counters) Seen() ([]string, error) {
 			}
 		}
 	}
+	if time.Since(n.read) >= n.every {
+		open, err := established()
+		if err != nil {
+			// Without it a request that takes long would be taken for idleness: nothing may then sleep.
+			return nil, fmt.Errorf("reading the connections: %w", err)
+		}
+		n.open, n.read = open, time.Now()
+	}
 	var seen []string
 	for a, packets := range total {
-		if packets > n.last[a] {
+		if packets > n.last[a] || n.open[a] {
 			seen = append(seen, a)
 		}
 		n.last[a] = packets

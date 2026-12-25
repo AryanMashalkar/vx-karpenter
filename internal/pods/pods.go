@@ -105,11 +105,13 @@ type Provider struct {
 	refused   map[types.UID]bool   // pods told why they are not forked
 	copies    map[types.UID]string // pods whose machine was restored, with the point
 	busy      map[types.UID]bool   // pods whose machine is being captured
+	copyReady map[uint64]bool      // restored machines, by number: whether each has been Ready
 
 	// Of sleeping.
 	naps      map[types.UID]nap
 	seen      map[types.UID]time.Time // when a pod was last busy
 	execs     map[types.UID]int       // commands running in a pod
+	deleting  map[types.UID]bool      // pods being deleted, which are not put to sleep
 	unwatched time.Time               // since when traffic is not all watched
 }
 
@@ -128,6 +130,7 @@ func New(machines Machines, network string, claims Claims) *Provider {
 		discard: map[string]bool{}, missing: map[types.UID]time.Time{}, made: map[string]uint64{}, leftover: map[string]bool{},
 		capturing: map[virtax.Fork]bool{}, tried: map[types.UID]bool{}, refused: map[types.UID]bool{}, copies: map[types.UID]string{},
 		busy: map[types.UID]bool{}, naps: map[types.UID]nap{}, seen: map[types.UID]time.Time{}, execs: map[types.UID]int{},
+		deleting: map[types.UID]bool{}, copyReady: map[uint64]bool{},
 		LostAfter: lostAfter, now: time.Now, second: time.Second}
 }
 
@@ -352,6 +355,9 @@ func (p *Provider) started(k string, pod *corev1.Pod) {
 	p.made[k] = made
 	point, copied := p.copies[pod.UID]
 	delete(p.copies, pod.UID)
+	if copied {
+		p.copyReady[made] = false
+	}
 	p.mu.Unlock()
 	if copied {
 		patience := p.Forking.Patience
@@ -463,6 +469,7 @@ func (p *Provider) forget(pod *corev1.Pod) {
 	delete(p.naps, pod.UID)
 	delete(p.seen, pod.UID)
 	delete(p.execs, pod.UID)
+	delete(p.deleting, pod.UID)
 	if known, ok := p.pods[k]; ok && known.UID == pod.UID {
 		delete(p.pods, k)
 		delete(p.logs, k)
@@ -479,6 +486,7 @@ func (p *Provider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
 	if known, ok := p.pods[k]; ok && known.UID == pod.UID {
 		pod = known
 	}
+	p.deleting[pod.UID] = true
 	p.mu.Unlock()
 	p.halt(k, pod.UID)
 	if err := p.machines.Delete(ctx, MachineName(pod), grace); err != nil && !errors.Is(err, virtax.ErrNotFound) {
@@ -688,13 +696,14 @@ func (p *Provider) Sync(ctx context.Context) error {
 			continue
 		}
 		// A hibernated machine that is meant to be: its pod runs on, asleep.
-		if s.Asleep && p.Sleeping != nil && sleepAfter(pod) > 0 {
+		if s.Asleep && p.Sleeping != nil {
 			p.mu.Lock()
-			if p.naps[pod.UID] == 0 {
+			if p.naps[pod.UID] == 0 && sleepAfter(pod) > 0 {
 				p.naps[pod.UID] = asleep
 			}
+			// One that was put to sleep and has lost its annotation since is being woken.
+			s.Running = s.Running || p.naps[pod.UID] != 0
 			p.mu.Unlock()
-			s.Running = true
 		}
 		one, cancel := context.WithTimeout(ctx, p.Timeout)
 		err := p.update(one, pod, s)

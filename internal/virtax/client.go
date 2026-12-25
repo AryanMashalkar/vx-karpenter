@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	cluster "github.com/AryanMashalkar/vx-karpenter/internal/pb/cluster"
 	diskpb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/disk"
 	fspb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/fs"
 	insidepb "github.com/AryanMashalkar/vx-karpenter/internal/pb/control/inside"
@@ -62,6 +63,8 @@ type Client struct {
 	networks networkpb.NetworkClient
 	cluster  string
 	poll     time.Duration
+	// How long a hibernated machine that is to be stopped has to wake.
+	wakeLongest time.Duration
 
 	// ClusterUID, if set, is the UID of the cluster's kube-system namespace. See the label of that name.
 	ClusterUID string
@@ -106,6 +109,8 @@ func New(conn grpc.ClientConnInterface, cluster string) *Client {
 		networks: networkpb.NewNetworkClient(conn),
 		cluster:  cluster,
 		poll:     100 * time.Millisecond,
+
+		wakeLongest: time.Minute,
 	}
 }
 
@@ -214,6 +219,8 @@ func (c *Client) List(ctx context.Context) ([]Machine, error) {
 type listed struct {
 	Machine
 	id string
+	// asleep says the machine is hibernated, or is to be, or is still waking.
+	asleep bool
 }
 
 func (c *Client) list(ctx context.Context, matching *machine.Matching) ([]listed, error) {
@@ -223,7 +230,7 @@ func (c *Client) list(ctx context.Context, matching *machine.Matching) ([]listed
 	}
 	var out []listed
 	for _, p := range answer.GetMachines() {
-		out = append(out, listed{Machine{Name: p.GetName(), Labels: p.GetLabels(), Made: p.GetMade().AsTime()}, p.GetId()})
+		out = append(out, listed{Machine{Name: p.GetName(), Labels: p.GetLabels(), Made: p.GetMade().AsTime()}, p.GetId(), asleep(p)})
 	}
 	return out, nil
 }
@@ -235,7 +242,8 @@ func (c *Client) Terminate(ctx context.Context, name string) error {
 
 // remove takes away the machine of that name and its boot disk, if they carry this program's label.
 func (c *Client) remove(ctx context.Context, owner, name string, force bool, grace time.Duration) error {
-	found, err := c.list(ctx, &machine.Matching{Name: &name, Labels: map[string]string{owner: c.cluster}})
+	matching := &machine.Matching{Name: &name, Labels: map[string]string{owner: c.cluster}}
+	found, err := c.list(ctx, matching)
 	if err != nil {
 		return err
 	}
@@ -243,6 +251,13 @@ func (c *Client) remove(ctx context.Context, owner, name string, force bool, gra
 	for _, m := range found {
 		if m.Name != name || c.foreign(m.Labels) {
 			continue
+		}
+		// virtax stops a hibernated machine by throwing its memory away: nothing in it hears of the stop, and what it
+		// had not written to a volume is lost. So it is woken first.
+		if !force && m.asleep {
+			if err := c.rouse(ctx, matching, m.id); err != nil {
+				return fmt.Errorf("waking %s to stop it: %w", name, err)
+			}
 		}
 		// Forced, the machine loses what it has not yet written; otherwise it is asked to stop first.
 		stop := &cmachine.StopRequest{Machine: m.id, Force: &force}
@@ -288,6 +303,40 @@ func (c *Client) remove(ctx context.Context, owner, name string, force bool, gra
 		return ErrNotFound
 	}
 	return nil
+}
+
+// asleep says whether the machine is hibernated, or is to be.
+func asleep(p *cluster.Placed) bool {
+	return p.GetWanted() == machine.Phase_PHASE_HIBERNATED || (p.GetPhase() == machine.Phase_PHASE_HIBERNATED && p.GetWanted() != machine.Phase_PHASE_STOPPED)
+}
+
+// rouse wakes the machine of that id and waits until it runs. It cannot be woken while it is still going to sleep.
+// An error leaves it as it is, to be tried again.
+func (c *Client) rouse(ctx context.Context, matching *machine.Matching, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, c.wakeLongest)
+	defer cancel()
+	var refused error
+	for {
+		answer, err := c.machines.List(ctx, &cmachine.ListRequest{Matching: matching})
+		if err != nil {
+			return errors.Join(fmt.Errorf("listing machines: %w", err), refused)
+		}
+		var found *cluster.Placed
+		for _, p := range answer.GetMachines() {
+			if p.GetId() == id {
+				found = p
+			}
+		}
+		if found == nil || !asleep(found) {
+			return nil
+		}
+		if found.GetPhase() == machine.Phase_PHASE_HIBERNATED && found.GetWanted() == machine.Phase_PHASE_HIBERNATED {
+			_, refused = c.machines.Wake(ctx, &cmachine.WakeRequest{Machine: id})
+		}
+		if err := c.pause(ctx); err != nil {
+			return errors.Join(err, refused)
+		}
+	}
 }
 
 // Deliver writes a file, readable by root alone, into the machine of that name, waiting until it runs.

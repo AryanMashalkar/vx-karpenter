@@ -22,6 +22,8 @@ rules:
   - {apiGroups: [""], resources: [events], verbs: [get, list, watch, create, update, patch]}
   # The cluster's name on virtax, when CLUSTER_NAME is not set.
   - {apiGroups: [""], resources: [namespaces], resourceNames: [kube-system], verbs: [get]}
+  # Whose ReplicaSet a forked pod is: read, not believed from the pod.
+  - {apiGroups: [apps], resources: [replicasets], verbs: [get]}
   # What a pod's environment may be filled from.
   - {apiGroups: [""], resources: [configmaps, secrets, services], verbs: [get, list, watch]}
   - {apiGroups: [""], resources: [services/status], verbs: [update, patch]}
@@ -41,7 +43,7 @@ metadata: {name: vx-kubelet}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: vx-kubelet}
 subjects: [{kind: ServiceAccount, name: vx-kubelet, namespace: vx-system}]
 ---
-# The Secret vx-mesh, by which the relay is given its token. A Secret cannot be named in a rule for creating it.
+# The Secret vx-mesh, by which the relay and the watchers are given their tokens. A Secret cannot be named in a rule for creating it.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: vx-kubelet, namespace: vx-system}

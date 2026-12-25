@@ -241,7 +241,7 @@ func (c *Client) States(ctx context.Context) ([]State, error) {
 			continue
 		}
 		s := State{Name: p.GetName(), Labels: p.GetLabels(), Ours: p.GetLabels()[ClusterUID] == c.ClusterUID, Waiting: p.GetWaiting(), Running: p.GetPhase() == machine.Phase_PHASE_RUNNING,
-			Asleep: p.GetWanted() == machine.Phase_PHASE_HIBERNATED || (p.GetPhase() == machine.Phase_PHASE_HIBERNATED && p.GetWanted() != machine.Phase_PHASE_STOPPED)}
+			Asleep: asleep(p)}
 		if !s.Running {
 			switch e := p.GetEnded().(type) {
 			case *cluster.Placed_Code:

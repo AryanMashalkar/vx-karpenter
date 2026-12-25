@@ -1,8 +1,8 @@
 # Sleeping pods: a pod of the virtax node annotated vx-karpenter.dev/sleep-after: "30s" is hibernated once nothing has
 # been sent to it for that long, and woken by what is sent to it next. After install.yaml:
 #   kubectl apply -f sleep.yaml
-# The watcher counts, on every real node, what is sent to those pods' addresses. It needs NET_ADMIN for that. Without
-# one on every real node no pod is put to sleep.
+# The watcher counts, on every real node, what is sent to those pods' addresses, and reads which have a connection
+# open. It needs NET_ADMIN for that. Without one on every Ready real node no pod is put to sleep.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata: {name: vx-watch, namespace: vx-system}
@@ -22,5 +22,6 @@ spec:
           securityContext:
             capabilities: {drop: [ALL], add: [NET_ADMIN]}
           env:
-            - {name: VX_MESH_TOKEN, valueFrom: {secretKeyRef: {name: vx-mesh, key: token}}}
+            # Not the relay's token, which every pod machine can read.
+            - {name: VX_WATCH_TOKEN, valueFrom: {secretKeyRef: {name: vx-mesh, key: watch-token}}}
             - {name: HOST_IP, valueFrom: {fieldRef: {fieldPath: status.hostIP}}}

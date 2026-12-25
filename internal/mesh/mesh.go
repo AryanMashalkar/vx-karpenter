@@ -23,12 +23,20 @@ const wait = 10 * time.Second
 const (
 	RelayPort = 15002           // where the relay listens on its node
 	TokenEnv  = "VX_MESH_TOKEN" // how an agent is told the token
+	// WatchTokenEnv is how a watcher is told what vx-kubelet shows it.
+	WatchTokenEnv = "VX_WATCH_TOKEN"
 )
 
 // Token is what an agent shows the relay, derived from virtax's API key so that neither needs configuring.
-func Token(apiKey string) string {
+func Token(apiKey string) string { return derive(apiKey, "vx-mesh") }
+
+// WatchToken is what vx-kubelet shows a watcher. It is another than Token, and is never put in a pod machine: every
+// pod machine can read Token.
+func WatchToken(apiKey string) string { return derive(apiKey, "vx-watch") }
+
+func derive(apiKey, purpose string) string {
 	h := hmac.New(sha256.New, []byte(apiKey))
-	h.Write([]byte("vx-mesh"))
+	h.Write([]byte(purpose))
 	return hex.EncodeToString(h.Sum(nil))
 }
 

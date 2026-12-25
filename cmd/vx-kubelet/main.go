@@ -19,6 +19,7 @@ import (
 
 	"github.com/virtual-kubelet/virtual-kubelet/node"
 	"github.com/virtual-kubelet/virtual-kubelet/node/nodeutil"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -82,27 +83,31 @@ func main() {
 	provider.Forking = &pods.Forking{Points: machines, Patience: 2 * time.Minute, Event: events(client),
 		Original: func(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
 			return client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+		},
+		ReplicaSet: func(ctx context.Context, namespace, name string) (*appsv1.ReplicaSet, error) {
+			return client.AppsV1().ReplicaSets(namespace).Get(ctx, name, metav1.GetOptions{})
 		}}
 	// Idle pods annotated to sleep are hibernated, and woken by what is sent to them.
 	provider.Sleeping = &pods.Sleeping{Machines: machines, Event: provider.Forking.Event}
-	go watch(ctx, client, env("POD_NAMESPACE", "vx-system"), mesh.Token(os.Getenv("VIRTAX_API_KEY")), provider)
+	// The relay and the watchers are each given their token alone, never the API key. Pod machines are given the
+	// relay's, and never the watchers'.
+	token, watchToken := mesh.Token(os.Getenv("VIRTAX_API_KEY")), mesh.WatchToken(os.Getenv("VIRTAX_API_KEY"))
+	go watch(ctx, client, env("POD_NAMESPACE", "vx-system"), watchToken, provider)
+	go func() {
+		for ctx.Err() == nil {
+			err := publish(ctx, client, env("POD_NAMESPACE", "vx-system"), token, watchToken)
+			if err == nil {
+				return
+			}
+			log.Printf("the relay has no token yet: %v", err)
+			time.Sleep(5 * time.Second)
+		}
+	}()
 	// Pod machines have no kube-proxy: an agent put in each reaches Services through the relay on a real node.
 	if program, err := os.ReadFile(env("MESH_BINARY", "/vx-mesh")); err != nil {
 		log.Printf("pods cannot reach ClusterIP Services: %v", err)
 	} else {
-		token := mesh.Token(os.Getenv("VIRTAX_API_KEY"))
 		provider.Join = join(machines, client, program, token)
-		// The relay is given the token alone, never the API key.
-		go func() {
-			for ctx.Err() == nil {
-				err := publish(ctx, client, env("POD_NAMESPACE", "vx-system"), token)
-				if err == nil {
-					return
-				}
-				log.Printf("the relay has no token yet: %v", err)
-				time.Sleep(5 * time.Second)
-			}
-		}()
 	}
 	// The CSI driver, served for the external-provisioner beside this program.
 	if socket := os.Getenv("CSI_SOCKET"); socket != "" {
@@ -230,10 +235,10 @@ func ready(node *corev1.Node) {
 	}
 }
 
-// publish keeps the Secret that the relay reads its token from.
-func publish(ctx context.Context, client kubernetes.Interface, namespace, token string) error {
+// publish keeps the Secret that the relay and the watchers read their tokens from.
+func publish(ctx context.Context, client kubernetes.Interface, namespace, token, watchToken string) error {
 	secrets := client.CoreV1().Secrets(namespace)
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "vx-mesh"}, Data: map[string][]byte{"token": []byte(token)}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "vx-mesh"}, Data: map[string][]byte{"token": []byte(token), "watch-token": []byte(watchToken)}}
 	_, err := secrets.Create(ctx, secret, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})

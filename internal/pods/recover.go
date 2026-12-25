@@ -37,8 +37,13 @@ func (p *Provider) Recover(ctx context.Context, node string, pods []corev1.Pod) 
 		k := key(pod.Namespace, pod.Name)
 		p.mu.Lock()
 		p.pods[k] = pod.DeepCopy()
-		if hibernated[name] && !finished(pod) && p.Sleeping != nil && sleepAfter(pod) > 0 {
+		// Also one that has lost its annotation: Rest wakes it.
+		if hibernated[name] && !finished(pod) && p.Sleeping != nil {
 			p.naps[pod.UID] = asleep
+		}
+		// A pod that was Ready has had its turn to be captured: what it has done since is not to be copied.
+		if len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].Ready {
+			p.tried[pod.UID] = true
 		}
 		if finished(pod) && there[name] {
 			p.leftover[name] = true

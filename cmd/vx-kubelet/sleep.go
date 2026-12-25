@@ -51,7 +51,8 @@ func (c *coverage) heard(node string) {
 	}
 }
 
-// realNodes are those where pods' traffic passes: all but the virtual ones, which have no network of their own.
+// realNodes are those where pods' traffic passes and a watcher can be waited for: the Ready ones, and not the virtual
+// ones, which have no network of their own.
 func realNodes(nodes []corev1.Node) []string {
 	var out []string
 next:
@@ -61,7 +62,11 @@ next:
 				continue next
 			}
 		}
-		out = append(out, n.Name)
+		for _, c := range n.Status.Conditions {
+			if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue {
+				out = append(out, n.Name)
+			}
+		}
 	}
 	return out
 }

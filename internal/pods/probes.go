@@ -232,6 +232,9 @@ func setReady(s *corev1.PodStatus, ready bool) {
 func (p *Provider) setReadiness(k string, made uint64, ready bool) {
 	p.mu.Lock()
 	pod, ok := p.pods[k]
+	if _, copied := p.copyReady[made]; copied && ready {
+		p.copyReady[made] = true
+	}
 	if !ok || p.made[k] != made || finished(pod) || len(pod.Status.ContainerStatuses) == 0 ||
 		pod.Status.ContainerStatuses[0].State.Running == nil || pod.Status.ContainerStatuses[0].Ready == ready {
 		p.mu.Unlock()
