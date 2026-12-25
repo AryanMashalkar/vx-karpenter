@@ -1,0 +1,55 @@
+# Printed by e2e/fork.sh, GitHub Actions run 51799489899, 25 December 2026, commit de78582. Every part passed except the two AI model server sections (ai first answer, ai wake).
+cold start: the first replica Ready after 69.50 s
+point of warm-597f8fc974-5dbrt ready 1.74 s after it was seen Ready
+forked replica warm-597f8fc974-xnrpn Ready 1.59 s after the scale
+forked replica warm-597f8fc974-7sbcp Ready 2.01 s after the scale
+forked replica warm-597f8fc974-hmvdx Ready 2.03 s after the scale
+source  warm-597f8fc974-5dbrt 10.64.0.3 {"started":"2026-12-25T14:38:16.409942654Z","warmSeconds":65.036822953,"born":"afcb5cb3526467ab","fresh":"1500be1b6852f3e8","hostname":"default-warm-597f8fc974-5dbrt-0ea0d321","addresses":["10.64.0.3"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-597f8fc974-xnrpn 10.64.0.4 {"started":"2026-12-25T14:38:16.409942654Z","warmSeconds":65.036822953,"born":"afcb5cb3526467ab","fresh":"1b259add32a67f00","hostname":"default-warm-597f8fc974-xnrpn-6ba5f22a","addresses":["10.64.0.4"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-597f8fc974-7sbcp 10.64.0.5 {"started":"2026-12-25T14:38:16.409942654Z","warmSeconds":65.036822953,"born":"afcb5cb3526467ab","fresh":"41180a1ce9803a6d","hostname":"default-warm-597f8fc974-7sbcp-8b325f06","addresses":["10.64.0.5"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-597f8fc974-hmvdx 10.64.0.6 {"started":"2026-12-25T14:38:16.409942654Z","warmSeconds":65.036822953,"born":"afcb5cb3526467ab","fresh":"3df960af6c04bdf3","hostname":"default-warm-597f8fc974-hmvdx-db82ae32","addresses":["10.64.0.6"],"documents":40000,"terms":50000,"nearest":12909}
+3 copies answered with the source's start time, born number and warm-up of 65.036822953 s; the 4 replicas have distinct addresses, host names and fresh numbers
+a copy resolves Services through the mesh
+a forged pod that names warm's ReplicaSet as its owner is refused by the API server
+burst of 4 replicas; each may use 768 MiB, the host has 3467 of 7931 MiB available
+warm burst: 4 more replicas all Ready 2.51 s after the scale
+warm burst: host memory available fell by 54 MiB, 14 MiB a replica
+warm burst: virtax-vmm processes 4 -> 8, their Pss 1707 -> 1752 MiB, Rss 2222 -> 2363 MiB
+warm burst: after load (200 requests to each of the 4 new replicas): host memory available is down 232 MiB from before the burst, 58 MiB a replica
+the point was removed with its template's last pod
+cold burst: 4 more replicas all Ready 271.33 s after the scale
+cold burst: host memory available fell by 1549 MiB, 387 MiB a replica
+cold burst: virtax-vmm processes 4 -> 8, their Pss 1722 -> 3224 MiB, Rss 2242 -> 3825 MiB
+cold burst: after load (200 requests to each of the 4 new replicas): host memory available is down 1534 MiB from before the burst, 383 MiB a replica
+the same 4 replicas took 54 MiB of the host's memory forked and 1549 MiB cold (the first replica of each, and the point, not counted)
+point cost: host disk used grew by 111 MiB, memory available fell by 12 MiB (one cold replica of 768 MiB, captured with vx machine capture; read from the host)
+run 1: one replica cold in 69.35 s, one forked in 1.40 s
+run 2: one replica cold in 69.05 s, one forked in 1.80 s
+run 3: one replica cold in 69.13 s, one forked in 1.67 s
+single replica, cold: median 69.13 s, range 69.05 to 69.35 s over 3 runs (69.35 69.05 69.13)
+single replica, forked: median 1.67 s, range 1.4 to 1.8 s over 3 runs (1.40 1.80 1.67)
+awake: median 0 s, range 0 to 0.01 s over 5 requests (0.01 0.00 0.01 0.00 0.00), answered by sleepy-5766ff95b4-dcdt8
+sleepy-5766ff95b4-dcdt8 hibernated 22.35 s after it was last asked (asleep after 20 s idle); virtax: hibernated 
+asleep: 4 virtax-vmm processes on the host
+15 s later: still hibernated, the pod Ready and among the Service's endpoints
+request to the sleeping Service answered in 1.07 s by sleepy-5766ff95b4-dcdt8: {"started":"2026-12-25T14:56:14.790332433Z","warmSeconds":64.94850029,"born":"7f6b439bf6fe6387","fresh":"cc9bf9d96e81df99","hostname":"default-sleepy-5766ff95b4-dcdt8-31821944","addresses":["10.64.0.3"],"documents":40000,"terms":50000,"neare...
+after the request virtax has it: running 
+sleepy-5766ff95b4-dcdt8 running 391ms after it was asked for
+the next request answered in 0.01 s by sleepy-5766ff95b4-dcdt8
+sleepy-5766ff95b4-dcdt8 was woken when its sleep annotation was removed
+the pod deleted while asleep is gone with its machine
+PASSED
+petclinic: cold replica Ready after 42.84 s (one run)
+petclinic: forked replica Ready after 2.94 s (one run)
+petclinic: petclinic-7f6d7d8cdf-4fkvq and petclinic-7f6d7d8cdf-lkv5p give the same list of 6 vets
+real app: PASSED
+FAILED: ai run 1: the second replica does not answer
+ai first answer: FAILED (the other results do not depend on it)
+petclinic run 1: first answer after kubectl scale: cold 46.67 s, forked 9.10 s
+petclinic run 2: first answer after kubectl scale: cold 45.66 s, forked 7.60 s
+petclinic run 3: first answer after kubectl scale: cold 39.75 s, forked 3.93 s
+petclinic, kubectl scale to first answer, cold: median 45.66 s, range 39.75 to 46.67 s over 3 runs (46.67 45.66 39.75)
+petclinic, kubectl scale to first answer, forked: median 7.6 s, range 3.93 to 9.1 s over 3 runs (9.10 7.60 3.93)
+petclinic first answer: PASSED
+FAILED: no answer from the sleeping AI replica
+ai wake: FAILED (the other results do not depend on it)

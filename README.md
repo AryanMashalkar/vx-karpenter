@@ -15,6 +15,10 @@ replica does it all again. Mitosis starts one the slow way, then copies it, warm
 | Cold start | 56.82 s (range 55.33 to 56.90) | 37.81 s |
 | **Forked** | **1.72 s** (range 1.66 to 2.23) | **2.72 s** |
 
+Ready is not the same as answering. For PetClinic, timed from `kubectl scale` to the **first answered request**, median of
+3 ([run 51799489899](results/fork-2026-12-25-run51799489899.txt)): **7.6 s forked** (3.93 to 9.10) against **45.66 s cold**
+(39.75 to 46.67).
+
 Second, a burst of 4 more replicas at once (one run). The cold figure is **four CPU-bound warm-ups sharing one
 server**, not what one cold start takes:
 
