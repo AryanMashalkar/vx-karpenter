@@ -1,5 +1,5 @@
 // Builds web/dist from web/src: the files vx-console serves, and replay.html, which is the whole replay in one file.
-//   node build.mjs [--data recording.jsonl]     the recording to put in; the sample otherwise
+//   node build.mjs [--data recording.jsonl]     the recording to put in; the recorded real run otherwise
 import { build } from 'esbuild';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +7,7 @@ import { parseRecording } from './src/replay.js';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const at = process.argv.indexOf('--data');
-const data = readFileSync(at > 0 ? process.argv[at + 1] : here('sample/sample.jsonl'), 'utf8');
+const data = readFileSync(at > 0 ? process.argv[at + 1] : here('recording/run-2026-12-25.jsonl'), 'utf8');
 parseRecording(data);
 
 mkdirSync(here('dist'), { recursive: true });
