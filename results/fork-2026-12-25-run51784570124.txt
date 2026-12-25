@@ -1,0 +1,41 @@
+# Printed by e2e/fork.sh, GitHub Actions run 51784570124, 25 December 2026, commit 2e4cad3. PASSED, PetClinic included.
+cold start: the first replica Ready after 57.48 s
+point of warm-6cbd4bdf9f-qcfgb ready 3.87 s after it was seen Ready
+forked replica warm-6cbd4bdf9f-274m9 Ready 1.94 s after the scale
+forked replica warm-6cbd4bdf9f-59gpx Ready 1.96 s after the scale
+forked replica warm-6cbd4bdf9f-9b42r Ready 1.99 s after the scale
+source  warm-6cbd4bdf9f-qcfgb 10.64.0.3 {"started":"2026-12-25T12:37:44.754958513Z","warmSeconds":52.220535884,"born":"37710623b17af5bf","fresh":"6b23ab7c347b6818","hostname":"default-warm-6cbd4bdf9f-qcfgb-90e70a1d","addresses":["10.64.0.3"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-6cbd4bdf9f-274m9 10.64.0.5 {"started":"2026-12-25T12:37:44.754958513Z","warmSeconds":52.220535884,"born":"37710623b17af5bf","fresh":"93de58a86c42680f","hostname":"default-warm-6cbd4bdf9f-274m9-bff91dce","addresses":["10.64.0.5"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-6cbd4bdf9f-9b42r 10.64.0.6 {"started":"2026-12-25T12:37:44.754958513Z","warmSeconds":52.220535884,"born":"37710623b17af5bf","fresh":"816283487490fa62","hostname":"default-warm-6cbd4bdf9f-9b42r-c3079540","addresses":["10.64.0.6"],"documents":40000,"terms":50000,"nearest":12909}
+forked  warm-6cbd4bdf9f-59gpx 10.64.0.4 {"started":"2026-12-25T12:37:44.754958513Z","warmSeconds":52.220535884,"born":"37710623b17af5bf","fresh":"9cfe8afecb8b8071","hostname":"default-warm-6cbd4bdf9f-59gpx-1b2e8769","addresses":["10.64.0.4"],"documents":40000,"terms":50000,"nearest":12909}
+3 copies answered with the source's start time, born number and warm-up of 52.220535884 s; the 4 replicas have distinct addresses, host names and fresh numbers
+a copy resolves Services through the mesh
+burst of 4 replicas; each may use 768 MiB, the host has 3442 of 7931 MiB available
+warm burst: 4 more replicas all Ready 2.80 s after the scale
+warm burst: host memory available fell by 58 MiB, 14 MiB a replica
+warm burst: virtax-vmm processes 4 -> 8, their Pss 1743 -> 1790 MiB, Rss 2258 -> 2400 MiB
+the point was removed with its template's last pod
+cold burst: 4 more replicas all Ready 221.42 s after the scale
+cold burst: host memory available fell by 1537 MiB, 384 MiB a replica
+cold burst: virtax-vmm processes 4 -> 8, their Pss 1747 -> 3241 MiB, Rss 2268 -> 3843 MiB
+the same 4 replicas took 58 MiB of the host's memory forked and 1537 MiB cold (the first replica of each, and the point, not counted)
+point cost: host disk used grew by 57 MiB, memory available fell by -10 MiB (one cold replica of 768 MiB, captured with vx machine capture; read from the host)
+run 1: one replica cold in 56.90 s, one forked in 2.23 s
+run 2: one replica cold in 55.33 s, one forked in 1.66 s
+run 3: one replica cold in 56.82 s, one forked in 1.72 s
+single replica, cold: median 56.82 s, range 55.33 to 56.9 s over 3 runs (56.90 55.33 56.82)
+single replica, forked: median 1.72 s, range 1.66 to 2.23 s over 3 runs (2.23 1.66 1.72)
+awake: median 0 s, range 0 to 0.01 s over 5 requests (0.00 0.01 0.00 0.00 0.00), answered by sleepy-6684d7cf7-csr5h
+sleepy-6684d7cf7-csr5h hibernated 24.48 s after it was last asked (asleep after 20 s idle); virtax: hibernated 
+asleep: 4 virtax-vmm processes on the host
+15 s later: still hibernated, the pod Ready and among the Service's endpoints
+request to the sleeping Service answered in 1.03 s by sleepy-6684d7cf7-csr5h: {"started":"2026-12-25T12:52:40.625671088Z","warmSeconds":52.373632529,"born":"ba3080d880b66c99","fresh":"e7757427c2b68c42","hostname":"default-sleepy-6684d7cf7-csr5h-63056699","addresses":["10.64.0.3"],"documents":40000,"terms":50000,"neares...
+after the request virtax has it: running 
+sleepy-6684d7cf7-csr5h running 309ms after it was asked for
+the next request answered in 0.01 s by sleepy-6684d7cf7-csr5h
+sleepy-6684d7cf7-csr5h was woken when its sleep annotation was removed
+the pod deleted while asleep is gone with its machine
+PASSED
+petclinic: cold replica Ready after 37.81 s (one run)
+petclinic: forked replica Ready after 2.72 s (one run)
+petclinic: petclinic-7f6d7d8cdf-67l4x and petclinic-7f6d7d8cdf-56jth give the same list of 6 vets
