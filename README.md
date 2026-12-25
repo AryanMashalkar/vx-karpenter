@@ -2,17 +2,26 @@
 
 **Kubernetes replicas forked from a running, warmed-up pod on [virtax](https://docs.virtax.dev): they do not start up again.**
 
-| Adding 4 replicas to 1 running | Forked | Cold |
+| Measured 25 December 2026 | Forked | Cold |
 |---|---|---|
-| All 4 Ready after the scale | **2.24 s** | 220.69 s |
-| Host memory the 4 took | **71 MiB** (18 a replica) | 1542 MiB (386 a replica) |
-| A sleeping pod, request to answer | **1.08 s** | |
+| One more replica, Ready after the scale | 1.61 to 1.96 s (three forked at once) | 55.51 s (one, alone, one run) |
+| 4 more replicas at once, all Ready | **2.24 s** | 220.69 s |
+| Host memory those 4 took, right after, idle | **71 MiB** (18 a replica) | 1542 MiB (386 a replica) |
 
-Measured by [`e2e/fork.sh`](e2e/fork.sh), [run 51770502005](results/fork-2026-12-25.txt), 25 December 2026, under these
-conditions: **one-server virtax on a GitHub runner** (8 GB), **4 replicas**, **a demo app** ([`vx-warm`](cmd/vx-warm),
-which builds a search index in memory before it is Ready). The four cold replicas start at once and share that one
-server's CPU; one cold start alone took 55.51 s, and the first replica is cold either way. Memory is the fall in the
-host's available memory; the first replica of each, and the point, are not counted. One run, not an average.
+A sleeping pod answered a request through its Service in **1.08 s**; the request after it, to the pod now awake, took
+1.04 s, so most of that time was not the wake.
+
+Measured by [`e2e/fork.sh`](e2e/fork.sh), [run 51770502005](results/fork-2026-12-25.txt), under these conditions:
+**one-server virtax on a GitHub runner** (8 GB), **a demo app** ([`vx-warm`](cmd/vx-warm), which builds a search index
+in memory before it is Ready), one run, not an average. The 220 s is **four CPU-bound warm-ups sharing one server**, not
+what one cold start takes. The memory figure is the fall in the host's available memory **right after the restore,
+while the replicas are idle**: a copy takes more as it writes to the memory it shares. It excludes the point itself and
+the first replica of each.
+
+The script has since been changed to time one replica cold and forked three times, to time a wake against an awake
+request, to read what a point costs, and to run an unmodified public application
+([Spring PetClinic REST](https://hub.docker.com/r/springcommunity/spring-petclinic-rest)). No results from the changed
+script are committed yet.
 
 ![The console's race: forked replicas Ready in 2.24 s against 220.69 s cold, and 71 MiB of host memory against 1542 MiB](docs/race.jpg)
 
@@ -27,20 +36,34 @@ kubectl scale deployment NAME --replicas 5                    # 4. once the firs
 kubectl get events --field-selector reason=Forked             # 5. the replicas that were restored, not started
 ```
 
-## Why Kubernetes can't do this
+## What upstream Kubernetes does not do
 
-A new replica is always started from its image: it boots, loads, computes and compiles everything its siblings already
-have in memory, and pays for that memory again. Kubernetes can have the kubelet write a container's checkpoint to a
-file, for debugging, but it has nothing that makes a Deployment's replicas from one. virtax captures a whole running
-machine, memory and disk, as a *point*, and makes new machines that carry on from there, sharing what they do not
-change. Here each pod is a virtax machine, so a replica can be a copy of a warm one. The same lets an idle pod be
-hibernated and woken by the next request, while Kubernetes still shows it `Ready`.
+In upstream Kubernetes a new replica is started from its image: it boots, loads, computes and compiles what its
+siblings already have in memory, and pays for that memory again. The kubelet can
+[write a container's checkpoint](https://kubernetes.io/docs/reference/node/kubelet-checkpoint-api) to a file, for
+forensics, and a pod-level checkpoint and restore is an [alpha proposal](https://www.kubernetes.dev/resources/keps/5823/);
+a Deployment does not make its replicas from either. virtax captures a whole running machine, memory and disk, as a
+*point*, and makes new machines that carry on from there, sharing what they do not change. Here each pod is a virtax
+machine, so a replica can be a copy of a warm one.
+
+Restoring warm processes is not new, and others do it on Kubernetes:
+
+| | How | Against this |
+|---|---|---|
+| [GKE Pod snapshots](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/pod-snapshots) | new replicas restored from a snapshot of a GKE Sandbox pod | managed by Google, and handles GPUs on some machine types; GKE only |
+| [NVIDIA Dynamo Snapshot](https://docs.nvidia.com/dynamo/digest/dynamo-snapshot-fast-startup) | CRIU and `cuda-checkpoint`, by a privileged agent | restores GPU inference workers, which this cannot |
+| [zeropod](https://github.com/ctrox/zeropod) | a containerd shim: CRIU checkpoints an idle container, a connection restores it | the same idea as sleeping pods, on ordinary nodes; it says it restores in tens to hundreds of milliseconds, and it restores the one container, not copies of it |
+| [CRaC](https://crac.org/about/about-crac/index.html) | a JDK checkpoints and restores a Java process | finer grained; needs a CRaC JDK and an application that closes its files and sockets |
+| [Knative](https://knative.dev/docs/serving/request-flow) | scales to zero and holds requests until a new pod is ready | works on any cluster; the new pod cold-starts |
+
+What is different here is only that the unit is a whole machine: the application is not changed and needs no
+checkpoint support, and it runs on a cluster you operate. The price is that it needs virtax.
 
 **Know before you use it** (details under [Forked pods](#forked-pods) and [Limits](#limits)):
 
 - **A clone has the first pod's memory, secrets included.** Keys, tokens and seeded random state are copied.
-- **Security:** anyone who may create pods in a namespace can claim one of its ReplicaSets as owner, repeat its spec,
-  and be given a copy of a replica's memory. Do not use forking where that is not acceptable.
+- **Security:** anyone who may create pods in a namespace can copy a ReplicaSet's labels and pod template, name it as
+  owner, and be given a copy of a replica's memory. Do not use forking where that is not acceptable.
 - x86-64 and k3s only, and run on a one-server virtax cluster only. It is off unless a pod asks for it.
 
 ## The rest of the repository
@@ -169,7 +192,11 @@ left until the pod is deleted.
 A replica can start warm: annotate a Deployment's **pod template** with `vx-karpenter.dev/fork: "true"`. The first
 replica that passes its `readinessProbe` is captured as a virtax point, memory and disk, and every replica of the same
 template made after that is restored from the point instead of booting. It does not run its start-up again: what the
-first one had loaded, computed or compiled is already there. Kubernetes cannot do this by itself.
+first one had loaded, computed or compiled is already there.
+
+A pod is captured only within 10 minutes of its machine starting, and not if it was already Ready when `vx-kubelet`
+restarted: one that has been serving holds data its copies must not be given. So a warm-up longer than that is never
+captured.
 
 ```yaml
 spec:
@@ -186,14 +213,22 @@ spec:
 ```
 
 Events on the pods say what happened: `ForkPointReady`, `Forked`, `ForkRefused` (and why), `ForkFailed`. A pod that is
-refused, or whose capture or restore fails, starts from its image as any pod does. A copy that is not Ready within 2
-minutes is made anew from the image, and its point is removed.
+refused, or whose capture or restore fails, starts from its image as any pod does. A copy that has not been Ready
+within 2 minutes (and its probe's initial delay) is made anew from the image, and its point is removed; one that has
+been Ready once is left to its probes. That 2-minute watch is kept in `vx-kubelet`'s memory: **after a restart of
+`vx-kubelet`, a copy that was not yet Ready is not remade.** It stays unready (a `livenessProbe` still replaces it);
+delete the pod.
 
 **Whose memory a pod gets.** Only pods in the same namespace, controlled by the same ReplicaSet, whose machines would be
 made the same: image, command, arguments, directory, resources and every resolved environment value (a rotated Secret
-makes a new point). Points are labelled with the cluster's UID, and are removed once their ReplicaSet has no pods.
-Anyone who may create pods in a namespace can claim one of its ReplicaSets as owner, repeat its spec, and be given a
-copy of a replica's memory. Do not use forking where that is not acceptable.
+makes a new point). The pod's word for its ReplicaSet is not taken: `vx-kubelet` reads it, and requires `apps/v1`, the
+same UID, labels its selector matches, and the `serviceAccountName` of its template. Points are labelled with the
+cluster's UID, and are removed once their ReplicaSet has no pods.
+
+**The risk that remains.** Anyone who may create pods in a namespace can satisfy all of that: copy the ReplicaSet's
+labels and template and name it as owner. They are then given a copy of a replica's memory, or, if their pod is the
+first to become warm, the point the real replicas are restored from is made of their pod's memory. Do not use forking
+where that is not acceptable.
 
 **Refused**, as a copy would not be right: pods not of a ReplicaSet; `restartPolicy` other than Always; volumes and
 claims; no `readinessProbe`; downward API variables that differ between replicas (`metadata.name`, `metadata.uid`,
@@ -217,7 +252,7 @@ The first pod stands still for a moment while it is captured. The image is the p
 not pulled until the template changes (`kubectl rollout restart` changes it). Replicas made before the point is there
 boot from the image. `cmd/vx-warm` is a demo that builds an in-memory index before it is Ready, and `e2e/fork.sh`
 starts it once and forks three more
-(each Ready 1.61 to 1.96 s after the scale). It then forks a burst of 4 replicas and starts as many cold, reading the
+(each Ready 1.61 to 1.96 s after the scale in the committed run). It then forks a burst of 4 replicas and starts as many cold, reading the
 host's memory around each, and puts pods to sleep and wakes them: the numbers at the top, from
 [`results/fork-2026-12-25.txt`](results/fork-2026-12-25.txt).
 
@@ -228,16 +263,23 @@ that long, and woken by what is sent to it next. It needs `kubectl apply -f depl
 
 While it sleeps its machine holds no memory and no processor on any server. The pod stays `Running` and `Ready`, so it
 stays among its Service's endpoints, and it is not probed. Events: `Hibernated`, `Woken`, `HibernateFailed`,
-`WakeFailed`.
+`WakeFailed`. Removing the annotation wakes it. Deleting it, or scaling it away, wakes it first and then stops it as
+any pod, since virtax's stop of a hibernated machine discards its memory, with no SIGTERM and with volume writes not yet
+written. A pod that cannot be woken within a minute is not deleted yet; it is tried again.
 
 virtax wakes a machine by itself only for a public host name of its ingress, not for traffic on a virtual network. So a
 DaemonSet, `vx-watch`, counts on every real node (with nftables) what is sent to those pods' addresses, after
 kube-proxy has picked one, and `vx-kubelet` wakes the pod. The sender's first packet is lost and sent again by its
-TCP: the first request is slower, not refused. Without a watcher on every Ready real node nothing is put to sleep, and
-pods already asleep are woken.
+TCP: the first request is slower, not refused. It also reads the node's connection tracking: **a pod with a TCP
+connection open to it is not hibernated**, so a request that takes longer than `sleep-after` is not frozen. Without a
+watcher on every Ready real node nothing is put to sleep, and pods already asleep are woken. The watchers take a token
+of their own, which no pod machine is given.
 
+- A connection held open keeps the pod awake even when nothing is sent over it (a client's keep-alive or connection
+  pool), and so does one whose other end vanished, until the node forgets it (by default, days).
 - Only what passes a real node is seen. That is all traffic through a Service, from anywhere in the cluster. A pod
-  machine that connects straight to another's pod IP does not pass one: it neither wakes the pod nor keeps it awake.
+  machine that connects straight to another's pod IP does not pass one: it neither wakes the pod nor keeps it awake,
+  and a long request made that way can be frozen.
 - Anything sent to the pod counts, health checkers and metrics scrapers too: a scraped pod never sleeps. Work the pod
   does without being sent anything (a timer, a queue it polls while the answers pass no real node) is not seen.
 - Only `restartPolicy: Always`.
@@ -323,7 +365,10 @@ pods hibernated after 20 s idle and woken by a request to their Service ([output
 `e2e/pods.sh` (pods as machines: job exit codes, a LoadBalancer, a volume read by a second pod, machines and disks
 removed) passed too. All four last passed together on that day, with probes, restart recovery and the template's wipe
 in them. Changes made since then to what a pod may ask for, to `$(VAR)` in commands, to the grace a deleted pod has and
-to the labels of public ports have unit tests only.
+to the labels of public ports have unit tests only. So have the later changes to sleeping and forked pods (the watch
+token, open connections, waking before a stop, the ReplicaSet check, when a pod is captured); the two that need a
+kernel were run in a network namespace (`unshare -n env MESH_NETNS=1 go test ./internal/mesh`). `e2e/fork.sh` has
+not run with them.
 
 ### Numbers
 
@@ -391,10 +436,14 @@ Pods as machines:
 - **Every pod machine can read the relay's token** (it is in the agent's environment, and root in the machine can read
   it). It is one token for all pods, so any pod machine, and anyone who takes it from one, can connect through the relay
   to any Service address. Do not count on NetworkPolicy to stop it, and do not run untrusted images on the virtual node.
+  (The watchers take another token, which pod machines are not given.)
 - The logs of finished pods are kept in `vx-kubelet`'s memory: a restart of it loses them.
 - `vx-kubelet` can read the cluster's Secrets and ConfigMaps, to fill pods' environments.
 
 ## Upgrading
+
+- Apply `deploy/install.yaml` and `deploy/sleep.yaml` again, with the new image: `vx-kubelet` now reads ReplicaSets (a
+  new RBAC rule; without it nothing is forked), and `vx-watch` takes its token from the Secret's `watch-token`.
 
 - `CLUSTER_NAME` used to default to `default`. It now defaults to the UID of the `kube-system` namespace. An install
   made before this and without `CLUSTER_NAME` must set `CLUSTER_NAME=default` (`cluster=default` in the Secret) to keep
