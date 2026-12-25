@@ -157,8 +157,9 @@ VX_CONSOLE_TOKEN=TOKEN go run ./cmd/vx-console record -out run.jsonl        # Ct
 cd web && npm ci && node build.mjs --data ../run.jsonl                      # dist/replay.html
 ```
 
-The recording committed here is a **sample: invented, not measured**, and the page says so wherever it shows it. A
-recording holds pods' names, events and whatever logs and command output were read meanwhile: look before sharing.
+The recording committed here, `web/recording/run-2026-12-25.jsonl`, is a real run of `e2e/console.sh` on the
+one-server virtax cluster on a GitHub runner, 25 December 2026 (UTC). `web/sample/` holds an invented one, used by
+the tests and labelled SAMPLE on screen.
 
 What the times are: from the NodeClaim's creation to each of its conditions, and to its Node being Ready (earlier than
 the claim's own Ready), as the console saw them by reading the cluster twice a second; for what existed before it started, the API's own times, to the second (marked `≈`). The flight,
@@ -175,10 +176,9 @@ The page is built from `web/src` into `web/dist`, which is committed: `cd web &&
 
 Unit tests: `go test ./internal/... ./cmd/...`, and `npm test` in `web/`.
 
-**The console has not yet run against a real cluster.** It has unit tests, and its page was looked at in headless
-Chromium on the sample recording and against a server with a faked cluster. `e2e/console.sh` (run at the end of the
-e2e workflow) installs it, scales up and down and makes a pod machine through its API, and keeps the recording as the
-artifact `console-recording`; its RBAC is untried until that passes.
+**What has run:** `e2e/console.sh` (end of the e2e workflow) installs the console in a real cluster, scales the demo
+up and down, starts a pod machine, runs a command in it and records the stream. The page's look and behaviour were
+checked in headless Chromium with software rendering, so its frame rate on real graphics hardware is unmeasured.
 
 On virtax, on GitHub-hosted runners, each with a one-server virtax cluster, on 24 December 2026 (UTC), these ran and
 passed:
