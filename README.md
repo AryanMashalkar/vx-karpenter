@@ -132,9 +132,52 @@ full name resolve.
 - The relay listens on its node's internal address, port 15002, dials only Service addresses, and asks for a token
   derived from the virtax API key. It is given the token, never the key. The connection is not encrypted.
 
+## The console (`vx-console`)
+
+A web page that shows the cluster as a 3D world: the point as a crystal, nodes restored from it flying out and thawing
+as they join, pods on them, pod machines in a ring of their own, Services sending to their pods, and each restore timed
+step by step. It can scale the demo deployment, start a pod as a machine, delete a pod, read logs and run commands.
+
+```sh
+kubectl apply -f deploy/console.yaml
+kubectl logs -n vx-system deploy/vx-console            # the address, with this run's token
+kubectl port-forward -n vx-system deploy/vx-console 8484:8484
+# or, from a checkout with a kubeconfig:  go run ./cmd/vx-console
+```
+
+Keys: arrows choose, `+` `-` scale, `M` new machine, `L` logs, `E` command, `X X` delete, `T` tour, `C` camera, `V` flat
+board (also what is shown where there is no WebGL), `?` all of them. With reduced motion set, nothing flies.
+
+**Replay.** `?replay` plays a recording with a guided tour; `web/dist/replay.html` is the same in one file that opens
+without a server. Record one from a running console, then build it in:
+
+```sh
+VX_CONSOLE_TOKEN=TOKEN go run ./cmd/vx-console record -out run.jsonl        # Ctrl-C to end
+cd web && npm ci && node build.mjs --data ../run.jsonl                      # dist/replay.html
+```
+
+The recording committed here is a **sample: invented, not measured**, and the page says so wherever it shows it. A
+recording holds pods' names, events and whatever logs and command output were read meanwhile: look before sharing.
+
+What the times are: from the NodeClaim's creation to each of its conditions, as the console saw them by reading the
+cluster twice a second; for what existed before it started, the API's own times, to the second (marked `≈`). The flight,
+the thaw and the lights along Services are illustration, not measurement.
+
+**Safety.** It listens on loopback only unless told `-allow-remote`; everything under `/api/` needs a random token made
+at each start; requests from other pages and other host names are refused; it holds no virtax key. Actions reach only
+the namespace `vx-demo` (`deploy/console.yaml` gives it no more), at most 4 replicas and 6 pod machines, with images
+named at start. Whoever has the token can run commands in that namespace's pods.
+
+The page is built from `web/src` into `web/dist`, which is committed: `cd web && npm ci && npm test && npm run build`.
+
 ## What was tested
 
-Unit tests: `go test ./internal/... ./cmd/...`.
+Unit tests: `go test ./internal/... ./cmd/...`, and `npm test` in `web/`.
+
+**The console has not yet run against a real cluster.** It has unit tests, and its page was looked at in headless
+Chromium on the sample recording and against a server with a faked cluster. `e2e/console.sh` (run at the end of the
+e2e workflow) installs it, scales up and down and makes a pod machine through its API, and keeps the recording as the
+artifact `console-recording`; its RBAC is untried until that passes.
 
 On virtax, on GitHub-hosted runners, each with a one-server virtax cluster, on 24 December 2026 (UTC), these ran and
 passed:
@@ -240,7 +283,7 @@ Pods as machines:
 
 ## Layout
 
-`cmd/` the three programs; `internal/provider` Karpenter's CloudProvider; `internal/point` making a point;
+`cmd/` the four programs; `web/` the console's page; `internal/console` its server; `internal/provider` Karpenter's CloudProvider; `internal/point` making a point;
 `internal/nodeclass` the class's status; `internal/pods`, `internal/mesh`, `internal/lb`, `internal/csi` the second
 part; `internal/virtax` the virtax calls; `deploy/` manifests. `proto/` holds virtax's API definitions (Apache-2.0, see
 `proto/LICENSE`); `hack/gen.sh` generates `internal/pb` from them.

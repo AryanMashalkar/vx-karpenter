@@ -18,3 +18,14 @@ jobs:
           [ -z "$unformatted" ] || { echo "not formatted: $unformatted"; exit 1; }
       - run: go vet ./...
       - run: go test -race ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The console's page, its tests, and that web/dist is what web/src builds
+        run: |
+          cd web
+          npm ci
+          npm test
+          npm run sample
+          npm run build
+          git diff --exit-code -- dist sample

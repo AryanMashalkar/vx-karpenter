@@ -9,3 +9,6 @@ e2e/pods-results.txt
 e2e/install-results.txt
 e2e/web-watch.txt
 web/node_modules/
+e2e/vx-console
+e2e/console-recording.jsonl
+e2e/console-replay.html

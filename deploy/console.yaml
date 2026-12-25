@@ -1,0 +1,110 @@
+# Installs vx-console: a page showing the point, the nodes restored from it and the pod machines, with a few actions.
+# It holds no virtax credential: everything it shows and does goes through the Kubernetes API.
+# After install.yaml and karpenter.yaml (or either): kubectl apply -f console.yaml
+# Then: kubectl logs -n vx-system deploy/vx-console          # prints the address with this run's token
+#       kubectl port-forward -n vx-system deploy/vx-console 8484:8484
+# It listens on the pod's loopback only, which port-forward reaches and nothing else does. Whoever may read pod logs
+# in vx-system can read the token, and still needs the port-forward right to use it.
+#
+# What it may do: read nodes, pods, services, events, node claims and node classes; and in the namespace vx-demo only,
+# scale the deployment "work", create and delete pods, read their logs and run commands in them.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vx-demo
+  labels: {pod-security.kubernetes.io/enforce: baseline}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: vx-console, namespace: vx-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: vx-console}
+rules:
+  - {apiGroups: [""], resources: [nodes, pods, services, events], verbs: [get, list]}
+  - {apiGroups: [karpenter.sh], resources: [nodeclaims], verbs: [get, list]}
+  - {apiGroups: [karpenter.vx-karpenter.dev], resources: [virtaxnodeclasses], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: vx-console}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: vx-console}
+subjects: [{kind: ServiceAccount, name: vx-console, namespace: vx-system}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: vx-console, namespace: vx-demo}
+rules:
+  - {apiGroups: [apps], resources: [deployments], resourceNames: [work], verbs: [get]}
+  - {apiGroups: [apps], resources: [deployments/scale], resourceNames: [work], verbs: [get, update]}
+  - {apiGroups: [""], resources: [pods], verbs: [create, delete]}
+  - {apiGroups: [""], resources: [pods/log], verbs: [get]}
+  # get is for exec over a websocket, create for the older protocol and for newer API servers' own check.
+  - {apiGroups: [""], resources: [pods/exec], verbs: [get, create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: vx-console, namespace: vx-demo}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: vx-console}
+subjects: [{kind: ServiceAccount, name: vx-console, namespace: vx-system}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: vx-console, namespace: vx-system}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: vx-console}}
+  template:
+    metadata: {labels: {app: vx-console}}
+    spec:
+      serviceAccountName: vx-console
+      # Not on a node that comes and goes with the demo.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{key: karpenter.sh/nodepool, operator: DoesNotExist}]
+      containers:
+        - name: vx-console
+          # The same image as vx-kubelet.
+          image: ghcr.io/aryanmashalkar/vx-kubelet:latest
+          command: [/vx-console]
+          resources: {requests: {cpu: 20m, memory: 64Mi}}
+          securityContext:
+            runAsUser: 65536
+            runAsGroup: 65536
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+---
+# The demo workload: each pod takes most of a restored node, so scaling it makes Karpenter restore nodes.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: work, namespace: vx-demo}
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: work}}
+  template:
+    metadata: {labels: {app: work}}
+    spec:
+      nodeSelector: {karpenter.sh/nodepool: default}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: work
+          image: docker.io/library/busybox:1.37
+          command: [sh, -c, "mkdir /tmp/www && hostname >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www"]
+          resources: {requests: {cpu: 1200m, memory: 200Mi}}
+          readinessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 1}
+---
+# Change type to LoadBalancer for a public virtax port (needs vx-kubelet); it is reachable from outside.
+apiVersion: v1
+kind: Service
+metadata: {name: work, namespace: vx-demo}
+spec:
+  selector: {app: work}
+  ports: [{port: 8080}]

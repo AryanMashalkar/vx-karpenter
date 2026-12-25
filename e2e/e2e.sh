@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End to end on a real virtax cluster, installed as a user would: vx-karpenter makes the point, runs inside the cluster
-# from deploy/, and pending pods make it restore nodes from that point; empty nodes go.
-# Needs: vx (VIRTAX_API, VIRTAX_API_KEY), jq, kubectl, go, docker; IP, the server's address, with [cluster.api] there.
+# from deploy/, and pending pods make it restore nodes from that point; empty nodes go. Then console.sh: the console.
+# Needs: vx (VIRTAX_API, VIRTAX_API_KEY), jq, curl, kubectl, go, docker; IP, the server's address, with [cluster.api] there.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RESULTS=e2e/results.txt
@@ -87,4 +87,5 @@ for round in $(seq 1 "${ROUNDS:-5}"); do
 done
 sorted=($(printf '%s\n' "${ups[@]}" | sort -n))
 say "scale-up over ${#ups[@]} rounds: median ${sorted[${#sorted[@]} / 2]} s, fastest ${sorted[0]} s, slowest ${sorted[-1]} s"
+source e2e/console.sh
 say "PASSED"

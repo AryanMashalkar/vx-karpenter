@@ -3,7 +3,7 @@ name: e2e
 on:
   workflow_dispatch:
   push:
-    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/e2e.sh", "e2e/lib.sh", "Dockerfile", ".dockerignore", "go.mod", ".github/workflows/e2e.yml"]
+    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/e2e.sh", "e2e/console.sh", "e2e/lib.sh", "web/**", "Dockerfile", ".dockerignore", "go.mod", ".github/workflows/e2e.yml"]
 permissions:
   contents: read
 concurrency:
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   e2e:
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Probe the host
@@ -29,6 +29,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Unit tests
         run: go vet ./... && go test ./internal/... ./cmd/... && go build ./cmd/vx-karpenter
       - name: Let the installer reach this host over SSH
@@ -75,6 +78,19 @@ jobs:
           export VIRTAX_API_KEY
           vx node list
           bash e2e/e2e.sh
+      - name: The recording as one page
+        if: success()
+        run: |
+          cd web && npm ci && node build.mjs --data ../e2e/console-recording.jsonl && cp dist/replay.html ../e2e/console-replay.html
+      - name: Keep the console's recording
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-recording
+          path: |
+            e2e/console-recording.jsonl
+            e2e/console-replay.html
+          if-no-files-found: warn
       - name: What went wrong
         if: failure()
         run: |
