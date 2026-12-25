@@ -22,7 +22,7 @@ type Options struct {
 	Deployment  string
 	MaxReplicas int32
 	VirtualNode string
-	Started     time.Time // what was made before this is timed by the API's own times, to the second
+	Started     time.Time // what was made well before this is timed by the API's own times, to the second
 }
 
 // Input is what was read from the cluster.
@@ -135,37 +135,45 @@ const (
 type Assembler struct {
 	options Options
 	mu      sync.Mutex
-	seen    map[string]Marks // by kind and UID or name
+	seen    map[string]*history // by kind and UID or name
+	read    bool                // whether there has been a first read
 }
 
-func NewAssembler(o Options) *Assembler { return &Assembler{options: o, seen: map[string]Marks{}} }
+func NewAssembler(o Options) *Assembler { return &Assembler{options: o, seen: map[string]*history{}} }
+
+// How far the API server's clock may be from ours, and how long after the start a kind may first be readable.
+const skew = time.Minute
+
+type history struct {
+	marks Marks
+	fresh bool // made while we watched: all its marks are what we saw, otherwise all are the API's where it has them
+}
 
 // marks keeps the first time each mark of an object was seen. api holds the marks that have happened, with the
 // API's time for each, which may be zero where the API keeps none.
-func (a *Assembler) marks(key string, created time.Time, now time.Time, api map[string]time.Time, live map[string]bool) Marks {
+func (a *Assembler) marks(key string, created, now time.Time, api map[string]time.Time, live map[string]bool) Marks {
 	live[key] = true
-	kept, known := a.seen[key]
-	if !known {
-		kept = Marks{}
+	kept := a.seen[key]
+	if kept == nil {
+		// One that was not there at the first read, and is not old either.
+		kept = &history{marks: Marks{}, fresh: a.read && !created.Before(a.options.Started.Add(-skew))}
 		a.seen[key] = kept
 	}
-	// The API's times are whole seconds: one made in the second the console started counts as made after it.
-	fresh := !created.Before(a.options.Started.Truncate(time.Second))
 	for name, t := range api {
-		if _, ok := kept[name]; ok {
+		if _, ok := kept.marks[name]; ok {
 			continue
 		}
-		switch {
-		case fresh:
-			kept[name] = Mark{now.UnixMilli(), "seen"}
-		case !known && !t.IsZero():
-			kept[name] = Mark{t.UnixMilli(), "api"}
-		case known:
-			// An old object changing while watched.
-			kept[name] = Mark{now.UnixMilli(), "seen"}
+		if kept.fresh || t.IsZero() {
+			// An old object with no time for this is timed only if it changes while watched.
+			if !kept.fresh && !a.read {
+				continue
+			}
+			kept.marks[name] = Mark{now.UnixMilli(), "seen"}
+			continue
 		}
+		kept.marks[name] = Mark{t.UnixMilli(), "api"}
 	}
-	return maps.Clone(kept)
+	return maps.Clone(kept.marks)
 }
 
 // Assemble makes the state of what was read at now.
@@ -317,7 +325,8 @@ func (a *Assembler) Assemble(in Input, now time.Time) State {
 	slices.SortFunc(s.Services, func(x, y Service) int {
 		return cmp.Or(cmp.Compare(x.Namespace, y.Namespace), cmp.Compare(x.Name, y.Name))
 	})
-	maps.DeleteFunc(a.seen, func(k string, _ Marks) bool { return !live[k] })
+	maps.DeleteFunc(a.seen, func(k string, _ *history) bool { return !live[k] })
+	a.read = true
 	return s
 }
 

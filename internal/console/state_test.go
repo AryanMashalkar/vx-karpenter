@@ -91,6 +91,7 @@ func TestMarksAreObservedForNewObjects(t *testing.T) {
 	o := options()
 	o.Started = t0
 	a := NewAssembler(o)
+	a.Assemble(Input{}, t0)
 	in := Input{Claims: []unstructured.Unstructured{claim("c1", "", nil, 5)}}
 	first := a.Assemble(in, t0.Add(5200*time.Millisecond))
 	if m := first.Claims[0].Marks["created"]; m.Source != "seen" || m.At != t0.Add(5200*time.Millisecond).UnixMilli() {
@@ -101,6 +102,29 @@ func TestMarksAreObservedForNewObjects(t *testing.T) {
 	third := a.Assemble(in, t0.Add(9*time.Second))
 	if m := third.Claims[0].Marks["launched"]; m.At != t0.Add(6700*time.Millisecond).UnixMilli() {
 		t.Errorf("the first sight is kept: %+v", m)
+	}
+}
+
+// The API server's clock may differ from ours: the times of one object must all come from one of them.
+func TestOneClockForAnObject(t *testing.T) {
+	o := options()
+	o.Started = t0
+	a := NewAssembler(o)
+	// The API server is five minutes behind, and the claim was there before the console.
+	old := Input{Claims: []unstructured.Unstructured{claim("c1", "", nil, -300)}}
+	a.Assemble(old, t0.Add(time.Second))
+	old.Claims = []unstructured.Unstructured{claim("c1", "n1", map[string]float64{"Launched": -297}, -300)}
+	m := a.Assemble(old, t0.Add(4*time.Second)).Claims[0].Marks
+	if m["created"].Source != "api" || m["launched"].Source != "api" || m["launched"].At-m["created"].At != 3000 {
+		t.Errorf("old object: %+v", m)
+	}
+	// Five seconds behind, and made while the console watches: all of it by what the console saw.
+	in := Input{Claims: []unstructured.Unstructured{claim("c2", "", nil, 5)}}
+	a.Assemble(in, t0.Add(10*time.Second))
+	in.Claims = []unstructured.Unstructured{claim("c2", "n2", map[string]float64{"Launched": 7}, 5)}
+	m = a.Assemble(in, t0.Add(12*time.Second)).Claims[0].Marks
+	if m["created"].Source != "seen" || m["launched"].At-m["created"].At != 2000 {
+		t.Errorf("new object: %+v", m)
 	}
 }
 

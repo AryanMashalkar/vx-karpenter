@@ -79,7 +79,7 @@ export function apply(model, message) {
     // The first pod to run on a restored node ends that node's row.
     for (const row of model.rows.values()) {
       const at = p.marks.running;
-      if (row.gone || row.node !== p.node || !at || !row.created || at.at < row.created.at) continue;
+      if (!p.actions || row.gone || row.node !== p.node || !at || !row.created || at.at < row.created.at) continue;
       if (!row.pod || at.at < row.pod.at) row.pod = at;
     }
   }

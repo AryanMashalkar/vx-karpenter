@@ -62,7 +62,7 @@ export function renderTimeline(model, sample) {
         h('span', { class: 'total' }, r.ready ? `Ready ${r.ready.src === 'api' ? '≈ ' : ''}${sec(total)}` : r.gone ? 'removed' : 'restoring'),
         h('span', { class: 'total pod-total' }, r.pod ? `pod ${sec((r.pod.at - r.created.at) / 1000)}` : ''));
     }));
-  $('#timing-note').textContent = sample ? 'SAMPLE: these times are made up, not measured.' : 'Seconds from the NodeClaim, as this console saw each step. ≈ is from the API’s own times, to the second.';
+  $('#timing-note').textContent = sample ? 'SAMPLE: these times are made up, not measured.' : 'Seconds from the NodeClaim’s creation, as seen by reading the cluster twice a second. ≈: the API’s times, to the second.';
 }
 
 function facts(pairs) {
