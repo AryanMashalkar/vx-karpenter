@@ -60,7 +60,7 @@ index 73788ed1b..b61532737 100644
  		return -ENOTTY;
  	}
 diff --git a/worker/kernel/c/virtax.h b/worker/kernel/c/virtax.h
-index 60da3e614..54450dcad 100644
+index 60da3e614..d02a77f11 100644
 --- a/worker/kernel/c/virtax.h
 +++ b/worker/kernel/c/virtax.h
 @@ -31,6 +31,9 @@ int virtax_storage_ready(void *layer, u64 first, u64 count, struct page **pages,
@@ -73,6 +73,14 @@ index 60da3e614..54450dcad 100644
  void virtax_host_forget(void);
  
  u64 virtax_held_pages(void);
+@@ -45,6 +48,7 @@ struct page *virtax_store_unzero(struct xarray *store, u64 index, struct page *p
+ bool virtax_page_is_zero(struct page *page);
+ void virtax_resched(void);
+ bool virtax_insert_near(struct vm_fault *vmf, long offset, struct page *page);
++bool virtax_killed(void);
+ u32 virtax_fault_waiting(struct vm_fault *vmf);
+ bool virtax_inode_mapped(struct inode *inode);
+ void virtax_store_counts(struct xarray *store, u64 *held, u64 *away);
 diff --git a/worker/kernel/src/abi.rs b/worker/kernel/src/abi.rs
 index 22c05008a..a055c548e 100644
 --- a/worker/kernel/src/abi.rs
@@ -124,10 +132,10 @@ index b3a65db82..73074d248 100644
          // SAFETY: finish takes no argument.
          unsafe { abi::finish(self.file.as_raw_fd()) }?;
 diff --git a/worker/kernel/zig/Layer.zig b/worker/kernel/zig/Layer.zig
-index 86b90d536..4200b4114 100644
+index 86b90d536..7f8dde581 100644
 --- a/worker/kernel/zig/Layer.zig
 +++ b/worker/kernel/zig/Layer.zig
-@@ -24,8 +24,17 @@ next: ?*Layer,
+@@ -24,6 +24,15 @@ next: ?*Layer,
  /// The next layer to be freed once the module's lock is released, while
  /// this one waits for it in `gone` ([`putLater`]).
  after: ?*Layer,
@@ -138,14 +146,11 @@ index 86b90d536..4200b4114 100644
 +failed: bool,
 +wanted: [wanted_slots]u64,
 +wanted_next: u32,
- 
--pub var all: ?*Layer = null;
-+const wanted_slots = 64;
 +
-+pub var all: ?*Layer = null: ?*Layer = null;
++const wanted_slots = 64;
  
- /// The layers whose last reference was dropped under the module's lock,
- /// to be freed once it is released: freeing a layer frees every page it
+ pub var all: ?*Layer = null;
+ 
 @@ -62,6 +71,10 @@ pub fn create(name: abi.Name, is: abi.Is, origin: Origin, pages: u64) ?*Layer {
          .refs = 1,
          .next = all,
@@ -379,7 +384,7 @@ index 564f4926b..9b6a93296 100644
      layer.markWhole();
  }
 diff --git a/worker/storage/src/engine/memory.rs b/worker/storage/src/engine/memory.rs
-index a5fecbe7e..5ee1873c4 100644
+index a5fecbe7e..605cda570 100644
 --- a/worker/storage/src/engine/memory.rs
 +++ b/worker/storage/src/engine/memory.rs
 @@ -139,6 +139,13 @@ impl Runs {
@@ -457,13 +462,20 @@ index a5fecbe7e..5ee1873c4 100644
          let crcs = &index.crcs;
          let runs = &runs;
          let any = &any;
-@@ -761,11 +792,32 @@ impl Engine {
+@@ -706,6 +737,7 @@ impl Engine {
+         // nothing more, and the bring fails as soon as what was issued is in.
+         let given_up = std::sync::atomic::AtomicBool::new(false);
+         let given_up = &given_up;
++        let mut demanded = 0u64;
+         let failure = thread::scope(|scope| {
+             for _ in 0..BRING_WRITERS {
+                 let done = done.clone();
+@@ -761,11 +793,31 @@ impl Engine {
              }
              drop(done);
              let mut issued = 0u64;
 +            let mut chosen = vec![false; usize::try_from(pieces).unwrap_or(0)];
 +            let mut next = 0u64;
-+            let mut demanded = 0u64;
              let mut landed = 0u64;
              let mut failure = None;
              loop {
