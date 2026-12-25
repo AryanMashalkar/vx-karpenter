@@ -24,7 +24,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/record"
 
 	"github.com/AryanMashalkar/vx-karpenter/internal/clustername"
 	"github.com/AryanMashalkar/vx-karpenter/internal/csi"
@@ -75,6 +78,11 @@ func main() {
 		log.Fatal(err)
 	}
 	provider := pods.New(machines, network, csi.Claims{Client: client})
+	// Pods annotated to be forked are captured once Ready, and their later replicas restored from that.
+	provider.Forking = &pods.Forking{Points: machines, Patience: 2 * time.Minute, Event: events(client),
+		Original: func(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
+			return client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+		}}
 	// Pod machines have no kube-proxy: an agent put in each reaches Services through the relay on a real node.
 	if program, err := os.ReadFile(env("MESH_BINARY", "/vx-mesh")); err != nil {
 		log.Printf("pods cannot reach ClusterIP Services: %v", err)
@@ -182,6 +190,20 @@ func main() {
 	}()
 	if err := n.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Fatal(err)
+	}
+}
+
+// events gives what records an event on a pod.
+func events(client kubernetes.Interface) func(*corev1.Pod, bool, string, string) {
+	broadcaster := record.NewBroadcaster()
+	broadcaster.StartRecordingToSink(&typedcorev1.EventSinkImpl{Interface: client.CoreV1().Events("")})
+	recorder := broadcaster.NewRecorder(scheme.Scheme, corev1.EventSource{Component: "vx-kubelet"})
+	return func(pod *corev1.Pod, warning bool, reason, message string) {
+		kind := corev1.EventTypeNormal
+		if warning {
+			kind = corev1.EventTypeWarning
+		}
+		recorder.Event(pod, kind, reason, message)
 	}
 }
 

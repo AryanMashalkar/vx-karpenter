@@ -166,10 +166,18 @@ func (c *Client) imageDisk(ctx context.Context, w Workload, labels map[string]st
 	}
 	var id string
 	for _, d := range list.GetDisks() {
-		if !c.foreign(d.GetLabels()) {
-			id = d.GetId()
-			break
+		switch {
+		case c.foreign(d.GetLabels()):
+			continue
+		case d.GetLabels()[forkedFrom] != "":
+			// Left by a restore that was cut short: it is not the image.
+			if err := c.DeleteVolume(ctx, d.GetId()); err != nil {
+				return "", err
+			}
+			continue
 		}
+		id = d.GetId()
+		break
 	}
 	if id == "" {
 		d, err := c.disks.FromImage(ctx, &diskpb.FromImageRequest{Image: w.Image, Described: &machine.Described{Name: &name, Labels: &machine.Labels{Labels: labels}}})
@@ -202,16 +210,21 @@ func (c *Client) ready(ctx context.Context, id string) error {
 
 // pod finds the machine of the pod of that name.
 func (c *Client) pod(ctx context.Context, name string) (string, error) {
+	m, err := c.podListed(ctx, name)
+	return m.id, err
+}
+
+func (c *Client) podListed(ctx context.Context, name string) (listed, error) {
 	found, err := c.list(ctx, &machine.Matching{Name: &name, Labels: map[string]string{PodOwner: c.cluster}})
 	if err != nil {
-		return "", err
+		return listed{}, err
 	}
 	for _, m := range found {
 		if m.Name == name && !c.foreign(m.Labels) {
-			return m.id, nil
+			return m, nil
 		}
 	}
-	return "", ErrNotFound
+	return listed{}, ErrNotFound
 }
 
 // States gives every pod machine of the cluster.

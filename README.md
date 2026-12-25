@@ -119,6 +119,60 @@ At start it takes up its pods from the API server and from virtax, so running po
 Ready state. A pod whose machine is missing for a minute is Failed (`MachineLost`); its machine, should it come back, is
 left until the pod is deleted.
 
+#### Forked pods
+
+A replica can start warm: annotate a Deployment's **pod template** with `vx-karpenter.dev/fork: "true"`. The first
+replica that passes its `readinessProbe` is captured as a virtax point, memory and disk, and every replica of the same
+template made after that is restored from the point instead of booting. It does not run its start-up again: what the
+first one had loaded, computed or compiled is already there. Kubernetes cannot do this by itself.
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations: {vx-karpenter.dev/fork: "true"}
+    spec:
+      nodeName: virtax
+      tolerations: [{key: virtual-kubelet.io/provider, operator: Exists}]
+      containers:
+        - name: app
+          image: ...
+          readinessProbe: {httpGet: {path: /ready, port: 8080}}  # says when it is warm
+```
+
+Events on the pods say what happened: `ForkPointReady`, `Forked`, `ForkRefused` (and why), `ForkFailed`. A pod that is
+refused, or whose capture or restore fails, starts from its image as any pod does. A copy that is not Ready within 2
+minutes is made anew from the image, and its point is removed.
+
+**Whose memory a pod gets.** Only pods in the same namespace, controlled by the same ReplicaSet, whose machines would be
+made the same: image, command, arguments, directory, resources and every resolved environment value (a rotated Secret
+makes a new point). Points are labelled with the cluster's UID, and are removed once their ReplicaSet has no pods.
+Anyone who may create pods in a namespace can claim one of its ReplicaSets as owner, repeat its spec, and be given a
+copy of a replica's memory. Do not use forking where that is not acceptable.
+
+**Refused**, as a copy would not be right: pods not of a ReplicaSet; `restartPolicy` other than Always; volumes and
+claims; no `readinessProbe`; downward API variables that differ between replicas (`metadata.name`, `metadata.uid`,
+`status.podIP`, labels, annotations).
+
+**What a copy is, and is not.** It has its own machine, IP address, host name and disk, its clock is set, and the
+kernel's random generator is reseeded. Everything in memory is the first pod's:
+
+- environment variables, `HOSTNAME` among them, the Services' variables, and anything the program read once at start
+  (its host name, its IP address, an instance id);
+- random state the program keeps itself (a seeded PRNG, a userspace TLS library's generator, a counter for ids): copies
+  go on alike. Draw from the kernel (`getrandom`, `crypto/rand`) after the start where it matters. What is drawn in the
+  first instants of a copy may come before the reseed;
+- open connections, which are dead in the copy, as it has another address: the program must reconnect;
+- leases, locks, registrations and queue subscriptions the first pod held. A program that registers itself once must
+  not be forked;
+- whatever requests the first pod had served before the capture, which is made as soon as it is Ready;
+- the logs: `kubectl logs` on a copy begins with the first pod's lines up to the capture.
+
+The first pod stands still for a moment while it is captured. The image is the point's: a tag that has moved since is
+not pulled until the template changes (`kubectl rollout restart` changes it). Replicas made before the point is there
+boot from the image. `cmd/vx-warm` is a demo that builds an in-memory index before it is Ready, and `e2e/fork.sh`
+starts it once and forks three more.
+
 ### How pod machines reach Services (`vx-mesh`)
 
 A pod machine has no kube-proxy. `vx-kubelet` writes a small agent into each one. The agent redirects the machine's
@@ -284,7 +338,7 @@ Pods as machines:
 
 ## Layout
 
-`cmd/` the four programs; `web/` the console's page; `internal/console` its server; `internal/provider` Karpenter's CloudProvider; `internal/point` making a point;
+`cmd/` the four programs and the demo `vx-warm`; `web/` the console's page; `internal/console` its server; `internal/provider` Karpenter's CloudProvider; `internal/point` making a point;
 `internal/nodeclass` the class's status; `internal/pods`, `internal/mesh`, `internal/lb`, `internal/csi` the second
 part; `internal/virtax` the virtax calls; `deploy/` manifests. `proto/` holds virtax's API definitions (Apache-2.0, see
 `proto/LICENSE`); `hack/gen.sh` generates `internal/pb` from them.

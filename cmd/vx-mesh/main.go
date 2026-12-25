@@ -73,6 +73,10 @@ func serveAgent(relay, services, dns, namespace string) error {
 		return err
 	}
 	if running {
+		// A machine restored from a point writes its own resolv.conf over ours as it comes up.
+		if err := resolv(dns, namespace); err != nil {
+			return err
+		}
 		fmt.Println("ready")
 		os.Exit(0)
 	}
@@ -87,10 +91,7 @@ func serveAgent(relay, services, dns, namespace string) error {
 	if err := mesh.Redirect(services, dns, tcpPort, dnsPort); err != nil {
 		return fmt.Errorf("redirecting: %w", err)
 	}
-	if err := os.MkdirAll("/etc", 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile("/etc/resolv.conf", []byte(mesh.ResolvConf(dns, namespace)), 0o644); err != nil {
+	if err := resolv(dns, namespace); err != nil {
 		return err
 	}
 	agent := &mesh.Agent{Relay: relay, Token: os.Getenv(mesh.TokenEnv), Original: mesh.Original}
@@ -99,4 +100,12 @@ func serveAgent(relay, services, dns, namespace string) error {
 	go func() { failed <- agent.ServeDNS(udp, net.JoinHostPort(dns, "53")) }()
 	fmt.Println("ready")
 	return <-failed
+}
+
+// resolv has the machine ask the cluster's name server.
+func resolv(dns, namespace string) error {
+	if err := os.MkdirAll("/etc", 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile("/etc/resolv.conf", []byte(mesh.ResolvConf(dns, namespace)), 0o644)
 }

@@ -76,6 +76,8 @@ type Provider struct {
 	Retry   time.Duration // the first wait before a failed step is tried again
 	Recheck time.Duration // how often a joined machine is looked at again
 	Timeout time.Duration // of each call to virtax that Sync makes
+	// Forking, if set, forks the pods that ask for it.
+	Forking *Forking
 	// LostAfter is how long a pod's machine must be missing before the pod is failed.
 	LostAfter time.Duration
 
@@ -93,6 +95,13 @@ type Provider struct {
 	makes    uint64
 	leftover map[string]bool // machines of finished pods, by name, for Collect to remove
 	notify   func(*corev1.Pod)
+
+	// Of forking; see fork.go.
+	original  func(*corev1.Pod)    // for tests: what the API server has
+	capturing map[virtax.Fork]bool // templates being captured
+	tried     map[types.UID]bool   // pods whose capture was seen to
+	refused   map[types.UID]bool   // pods told why they are not forked
+	copies    map[types.UID]string // pods whose machine was restored, with the point
 }
 
 // start is the trying, again and again, to make one pod's machine.
@@ -108,6 +117,7 @@ func New(machines Machines, network string, claims Claims) *Provider {
 		machines: machines, network: network, claims: claims, notify: func(*corev1.Pod) {},
 		pods: map[string]*corev1.Pod{}, starting: map[string]*start{}, logs: map[string]string{},
 		discard: map[string]bool{}, missing: map[types.UID]time.Time{}, made: map[string]uint64{}, leftover: map[string]bool{},
+		capturing: map[virtax.Fork]bool{}, tried: map[types.UID]bool{}, refused: map[types.UID]bool{}, copies: map[types.UID]string{},
 		LostAfter: lostAfter, now: time.Now, second: time.Second}
 }
 
@@ -255,7 +265,7 @@ func (p *Provider) run(ctx context.Context, pod *corev1.Pod) error {
 		}
 		w.Disks = append(w.Disks, virtax.Mount{Disk: disk, At: m.MountPath})
 	}
-	return p.machines.Run(ctx, w)
+	return p.boot(ctx, pod, w)
 }
 
 // retry runs the pod until its machine is made or ctx says the pod is being deleted. before, if given, removes the
@@ -330,9 +340,18 @@ func (p *Provider) started(k string, pod *corev1.Pod) {
 	p.makes++
 	made := p.makes
 	p.made[k] = made
+	point, copied := p.copies[pod.UID]
+	delete(p.copies, pod.UID)
 	p.mu.Unlock()
+	if copied {
+		patience := p.Forking.Patience
+		if probe := pod.Spec.Containers[0].ReadinessProbe; probe != nil {
+			patience += time.Duration(probe.InitialDelaySeconds) * p.second
+		}
+		go p.watchCopy(k, made, point, patience)
+	}
 	if p.Join != nil {
-		go p.join(k, made, MachineName(pod), pod.Namespace)
+		go p.join(k, made, MachineName(pod), pod.Namespace, copied)
 	}
 	if probe := pod.Spec.Containers[0].ReadinessProbe; probe != nil {
 		go p.probe(k, made, probe, false)
@@ -344,7 +363,8 @@ func (p *Provider) started(k string, pod *corev1.Pod) {
 
 // join keeps the pod's machine joined for as long as the pod is there: a machine takes a moment to come up, loses
 // the agent when it is restarted, and the relay may move.
-func (p *Provider) join(k string, made uint64, machine, namespace string) {
+// A restored machine is looked at again soon: coming up, it writes /etc/resolv.conf over what the agent had written.
+func (p *Provider) join(k string, made uint64, machine, namespace string, copied bool) {
 	wait, said := p.Retry, ""
 	for {
 		p.mu.Lock()
@@ -360,6 +380,9 @@ func (p *Provider) join(k string, made uint64, machine, namespace string) {
 		next := p.Recheck
 		if err == nil {
 			wait, said = p.Retry, ""
+			if copied {
+				next, copied = min(3*p.Retry, p.Recheck), false
+			}
 		} else {
 			next, wait = wait, min(2*wait, p.Recheck)
 			if err.Error() != said {
@@ -417,6 +440,9 @@ func (p *Provider) forget(pod *corev1.Pod) {
 	delete(p.discard, MachineName(pod))
 	delete(p.leftover, MachineName(pod))
 	delete(p.missing, pod.UID)
+	delete(p.tried, pod.UID)
+	delete(p.refused, pod.UID)
+	delete(p.copies, pod.UID)
 	if known, ok := p.pods[k]; ok && known.UID == pod.UID {
 		delete(p.pods, k)
 		delete(p.logs, k)
@@ -458,8 +484,19 @@ func (p *Provider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
 func (p *Provider) Collect(ctx context.Context, node string, api func(context.Context) ([]corev1.Pod, error)) error {
 	// What there is comes first: whatever was made for a pod was made after the pod, so the later list has it.
 	owned, err := p.machines.Owned(ctx)
-	if err != nil || len(owned) == 0 {
+	if err != nil {
 		return err
+	}
+	var points []virtax.ForkPoint
+	var failures []error
+	if p.Forking != nil {
+		// Should points not be listed, machines are still collected.
+		if points, err = p.Forking.Points.ForkPoints(ctx); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if len(owned) == 0 && len(points) == 0 {
+		return errors.Join(failures...)
 	}
 	pods, err := api(ctx)
 	if err != nil {
@@ -476,7 +513,9 @@ func (p *Provider) Collect(ctx context.Context, node string, api func(context.Co
 	}
 	leftover := maps.Clone(p.leftover)
 	p.mu.Unlock()
-	var failures []error
+	if p.Forking != nil {
+		failures = append(failures, p.dropPoints(ctx, points, pods)...)
+	}
 	for name, uid := range owned {
 		pod, mine := there[uid], known[uid]
 		switch {

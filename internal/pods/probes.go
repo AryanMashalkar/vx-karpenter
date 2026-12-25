@@ -182,6 +182,7 @@ func (p *Provider) probe(k string, made uint64, probe *corev1.Probe, liveness bo
 		switch {
 		case !liveness && successes >= max(1, probe.SuccessThreshold):
 			p.setReadiness(k, made, true)
+			p.warm(k, made)
 		case failures >= max(1, probe.FailureThreshold) && p.reachable():
 			// A virtax that cannot be reached fails every probe, and says nothing of the pod.
 			if liveness {

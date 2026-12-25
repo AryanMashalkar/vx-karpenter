@@ -1,0 +1,317 @@
+package pods
+
+// Forked pods. A replica annotated ForkAnnotation that becomes Ready has its machine's memory and disks captured as
+// a virtax point, and later replicas of the same template are restored from it instead of booting.
+//
+// Whose memory a pod may be given is said by three things, all of which must be equal: its namespace, the UID of the
+// ReplicaSet that controls it, and a hash of everything its machine is made from. They are labels on the point and on
+// the machine that was captured, so a restart of this program forgets none of it.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/AryanMashalkar/vx-karpenter/internal/virtax"
+)
+
+// ForkAnnotation on a pod, set to "true", asks for it to be forked.
+const ForkAnnotation = "vx-karpenter.dev/fork"
+
+// A point that is still not ready after this long is taken to be stuck.
+const captureLongest = 10 * time.Minute
+
+// Points is what forking needs of virtax.
+type Points interface {
+	// ForkPoints gives every point this cluster has captured for forking.
+	ForkPoints(context.Context) ([]virtax.ForkPoint, error)
+	// MachineFork says what the pod machine may be captured as. A copy of a point, and a machine that was not made to
+	// be captured, may not.
+	MachineFork(ctx context.Context, name string) (virtax.Fork, bool, error)
+	// CaptureFork captures the machine, and returns once the point is ready.
+	CaptureFork(ctx context.Context, name string, of virtax.Fork) (string, error)
+	// Restore makes the workload's machine from the point. It leaves nothing behind if it fails.
+	Restore(ctx context.Context, w virtax.Workload, point string) error
+	DropPoint(ctx context.Context, id string) error
+}
+
+// Forking is what a Provider needs to fork pods.
+type Forking struct {
+	Points Points
+	// Original gives the pod as the API server has it: the one virtual-kubelet hands over no longer says where the
+	// values of its environment come from.
+	Original func(ctx context.Context, namespace, name string) (*corev1.Pod, error)
+	// Event, if set, records a Kubernetes event on the pod.
+	Event func(pod *corev1.Pod, warning bool, reason, message string)
+	// Patience is how long a restored machine has to be Ready before it is made anew from its image.
+	Patience time.Duration
+}
+
+func wantsFork(pod *corev1.Pod) bool { return pod.Annotations[ForkAnnotation] == "true" }
+
+func (p *Provider) event(pod *corev1.Pod, warning bool, reason, format string, args ...any) {
+	message := fmt.Sprintf(format, args...)
+	log.Printf("pod %s: %s: %s", key(pod.Namespace, pod.Name), reason, message)
+	if p.Forking.Event != nil {
+		p.Forking.Event(pod, warning, reason, message)
+	}
+}
+
+func controller(pod *corev1.Pod) *metav1.OwnerReference {
+	if o := metav1.GetControllerOf(pod); o != nil && o.Kind == "ReplicaSet" {
+		return o
+	}
+	return nil
+}
+
+// unforkable says why a copy of this pod's memory would not be right for another replica, or nothing. The pod is as
+// the API server has it.
+func (p *Provider) unforkable(pod *corev1.Pod) string {
+	if controller(pod) == nil {
+		return "only replicas of a ReplicaSet (as a Deployment makes) are forked: nothing else says which pods are alike"
+	}
+	if pod.Spec.RestartPolicy != corev1.RestartPolicyAlways {
+		return "restartPolicy must be Always: a job's work would be done twice"
+	}
+	if len(pod.Spec.Containers) != 1 || len(pod.Spec.InitContainers) != 0 {
+		return "a forked pod has one container and no init containers"
+	}
+	for _, v := range pod.Spec.Volumes {
+		if !defaultToken(v) {
+			return "volume " + v.Name + ": a volume cannot be copied with the memory that has it open"
+		}
+	}
+	c := pod.Spec.Containers[0]
+	if c.ReadinessProbe == nil {
+		return "a readinessProbe is needed: it says when the machine is warm enough to be captured"
+	}
+	for _, e := range c.Env {
+		if e.ValueFrom == nil || e.ValueFrom.FieldRef == nil {
+			continue
+		}
+		// What every replica of one template has alike.
+		switch path := e.ValueFrom.FieldRef.FieldPath; path {
+		case "metadata.namespace", "spec.nodeName", "spec.serviceAccountName":
+		default:
+			return "env " + e.Name + " (" + path + "): a copy would keep the first pod's value in its memory"
+		}
+	}
+	return ""
+}
+
+var serviceLink = regexp.MustCompile(`^_(SERVICE_HOST|SERVICE_PORT(_[A-Z0-9_]+)?|PORT(_[0-9]+_(TCP|UDP|SCTP)(_(PROTO|PORT|ADDR))?)?)$`)
+
+// forkOf says which pods' memory this pod may be given. pod is as handed to the provider, with its environment filled
+// in; original as the API server has it.
+func forkOf(original, pod *corev1.Pod, network string) virtax.Fork {
+	w := workload(pod, network)
+	w.Name, w.Labels = "", nil
+	// Kubernetes adds variables for the namespace's Services, which change as Services do. A copy keeps the first
+	// pod's, as a long-running pod keeps those of when it started.
+	if l := original.Spec.EnableServiceLinks; l == nil || *l {
+		declared := map[string]bool{}
+		for _, e := range original.Spec.Containers[0].Env {
+			declared[e.Name] = true
+		}
+		var services []string
+		for name := range w.Env {
+			if service, ok := strings.CutSuffix(name, "_SERVICE_HOST"); ok {
+				services = append(services, service)
+			}
+		}
+		for name := range w.Env {
+			for _, service := range services {
+				if rest, ok := strings.CutPrefix(name, service); ok && serviceLink.MatchString(rest) && !declared[name] {
+					delete(w.Env, name)
+				}
+			}
+		}
+	}
+	// Maps are written with their keys in order.
+	b, err := json.Marshal(w)
+	if err != nil {
+		panic(err) // a Workload is strings and numbers
+	}
+	return virtax.Fork{Namespace: pod.Namespace, Owner: string(controller(original).UID), Hash: fmt.Sprintf("%.16x", sha256.Sum256(b))}
+}
+
+// boot makes the pod's machine: from a point where the pod may be forked and one is there, and else from its image.
+// Whatever goes wrong with forking, the pod is started from its image.
+func (p *Provider) boot(ctx context.Context, pod *corev1.Pod, w virtax.Workload) error {
+	// A machine made anew after a failed one starts from the image, and is not captured.
+	if p.Forking == nil || !wantsFork(pod) || restarts(pod) > 0 {
+		return p.machines.Run(ctx, w)
+	}
+	original, err := p.Forking.Original(ctx, pod.Namespace, pod.Name)
+	if err != nil || original.UID != pod.UID {
+		log.Printf("pod %s: not forked, as the API server's pod cannot be read: %v", key(pod.Namespace, pod.Name), err)
+		return p.machines.Run(ctx, w)
+	}
+	if why := p.unforkable(original); why != "" {
+		p.mu.Lock()
+		said := p.refused[pod.UID]
+		p.refused[pod.UID] = true
+		p.mu.Unlock()
+		if !said {
+			p.event(pod, true, "ForkRefused", "starting from its image: %s", why)
+		}
+		return p.machines.Run(ctx, w)
+	}
+	of := forkOf(original, pod, p.network)
+	points, err := p.Forking.Points.ForkPoints(ctx)
+	if err != nil {
+		p.event(pod, true, "ForkFailed", "starting from its image: %v", err)
+		return p.machines.Run(ctx, w)
+	}
+	p.mu.Lock()
+	wait := p.capturing[of]
+	p.mu.Unlock()
+	for _, point := range points {
+		switch {
+		case point.Fork != of:
+		case point.Ready && !point.Failed:
+			if err := p.Forking.Points.Restore(ctx, w, point.ID); err != nil {
+				p.event(pod, true, "ForkFailed", "starting from its image: restoring point %s: %v", point.ID, err)
+				return p.machines.Run(ctx, w)
+			}
+			p.mu.Lock()
+			p.copies[pod.UID] = point.ID
+			p.mu.Unlock()
+			p.event(pod, false, "Forked", "restored from point %s", point.ID)
+			return nil
+		case !point.Failed && p.now().Sub(point.Made) < captureLongest:
+			wait = true
+		default:
+			if err := p.Forking.Points.DropPoint(ctx, point.ID); err != nil {
+				log.Print(err)
+			}
+		}
+	}
+	if wait {
+		return errors.New("waiting for the point of another replica to be ready")
+	}
+	labels := of.Labels()
+	for k, v := range w.Labels {
+		labels[k] = v
+	}
+	w.Labels = labels
+	return p.machines.Run(ctx, w)
+}
+
+// warm is called each time a pod's readiness probe passes: the first such replica of its template is captured.
+func (p *Provider) warm(k string, made uint64) {
+	pod := p.current(k, made)
+	if p.Forking == nil || pod == nil || !wantsFork(pod) || restarts(pod) > 0 {
+		return
+	}
+	p.mu.Lock()
+	tried := p.tried[pod.UID]
+	p.tried[pod.UID] = true
+	p.mu.Unlock()
+	if tried {
+		return
+	}
+	// Beside the probing: a capture takes a while.
+	go p.capture(pod)
+}
+
+func (p *Provider) capture(pod *corev1.Pod) {
+	ctx, cancel := context.WithTimeout(context.Background(), captureLongest)
+	defer cancel()
+	name := MachineName(pod)
+	of, ok, err := p.Forking.Points.MachineFork(ctx, name)
+	if err == nil && !ok {
+		return
+	}
+	// One capture of a template at a time: claimed before the points are read, so that none is made twice.
+	if err == nil {
+		p.mu.Lock()
+		busy := p.capturing[of]
+		p.capturing[of] = true
+		p.mu.Unlock()
+		if busy {
+			return
+		}
+		defer func() {
+			p.mu.Lock()
+			delete(p.capturing, of)
+			p.mu.Unlock()
+		}()
+	}
+	var points []virtax.ForkPoint
+	if err == nil {
+		points, err = p.Forking.Points.ForkPoints(ctx)
+	}
+	if err != nil {
+		// Asked again at the next passing probe.
+		log.Printf("pod %s: not captured yet: %v", key(pod.Namespace, pod.Name), err)
+		p.mu.Lock()
+		delete(p.tried, pod.UID)
+		p.mu.Unlock()
+		return
+	}
+	for _, point := range points {
+		if point.Fork == of && !point.Failed {
+			return
+		}
+	}
+	start := p.now()
+	id, err := p.Forking.Points.CaptureFork(ctx, name, of)
+	if err != nil {
+		p.event(pod, true, "ForkFailed", "not captured, so later replicas start from the image: %v", err)
+		return
+	}
+	p.event(pod, false, "ForkPointReady", "point %s captured in %.1f s: later replicas of this template are restored from it",
+		id, p.now().Sub(start).Seconds())
+}
+
+// watchCopy makes a restored machine that does not become Ready anew from the image, and drops its point.
+func (p *Provider) watchCopy(k string, made uint64, point string, patience time.Duration) {
+	time.Sleep(patience)
+	pod := p.current(k, made)
+	if pod == nil || (len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].Ready) {
+		return
+	}
+	// A virtax that cannot be reached says nothing of the point.
+	if !p.reachable() {
+		return
+	}
+	why := fmt.Sprintf("restored from point %s, not Ready after %s", point, patience)
+	p.event(pod, true, "ForkFailed", "%s: making it anew from its image", why)
+	ctx, cancel := context.WithTimeout(context.Background(), p.Timeout)
+	defer cancel()
+	if err := p.Forking.Points.DropPoint(ctx, point); err != nil {
+		log.Print(err)
+	}
+	p.unhealthy(k, made, why)
+}
+
+// dropPoints removes the points of templates that have no pod left, and those that can never be used. points were
+// listed before pods, so each had its pod by then.
+func (p *Provider) dropPoints(ctx context.Context, points []virtax.ForkPoint, pods []corev1.Pod) []error {
+	there := map[string]bool{}
+	for i := range pods {
+		if o := controller(&pods[i]); o != nil {
+			there[key(pods[i].Namespace, string(o.UID))] = true
+		}
+	}
+	var failures []error
+	for _, point := range points {
+		if there[key(point.Namespace, point.Owner)] && !point.Failed {
+			continue
+		}
+		if err := p.Forking.Points.DropPoint(ctx, point.ID); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return failures
+}
