@@ -12,7 +12,7 @@ concurrency:
 jobs:
   measure:
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Probe the host
@@ -66,6 +66,16 @@ jobs:
           echo "::add-mask::$VIRTAX_API_KEY"
           export VIRTAX_API_KEY
           bash lazy/measure.sh
+          cp lazy/results.txt "$HOME/stock.txt"
+          bash lazy/build.sh
+          for _ in $(seq 60); do vx node list 2>/dev/null | grep -qi ready && break; sleep 2; done
+          vx node list
+          echo "######## PATCHED"
+          SUFFIX=b bash lazy/measure.sh
+          echo "######## STOCK, AGAIN FOR COMPARISON"; cat "$HOME/stock.txt"
+          echo "######## PATCHED"; cat lazy/results.txt
+          sudo journalctl -o cat --no-pager | grep -E 'may be mapped|ahead of their turn|virtax_host|BUG:|Oops' | tail -60
+          sudo dmesg | grep -iE 'bug|oops|virtax|soft lockup|hung' | tail -30 || true
       - name: What went wrong
         if: failure()
         run: |
@@ -73,4 +83,5 @@ jobs:
           export VIRTAX_API_KEY=$(cat ~/virtax/.virtax-state/api-key)
           vx machine list || true
           sudo journalctl -o cat --no-pager | grep -E 'WARN|ERROR' | tail -60 || true
+          sudo dmesg | tail -60 || true
           free -h; df -h /
