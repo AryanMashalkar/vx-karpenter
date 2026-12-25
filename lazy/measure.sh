@@ -19,9 +19,11 @@ while True: signal.pause()'
 
 : > lazy/results.txt
 say "virtax $(vx version 2>&1 | head -1); $(uname -r); $(date -u +%FT%TZ)"
+BASE=$(vx disk from-image docker.io/library/python:3.13-slim --name py-base --json | jq -er .id); vx disk wait "$BASE" >/dev/null
+copy() { local d; d=$(vx disk copy "$1" --name "$2" --json | jq -er .id); vx disk wait "$d" >/dev/null; echo "$d"; }
 for MB in 512 2048; do
   say "== $MB MiB of random memory, machine of $((MB + 1024)) MiB"
-  id=$(vx machine create docker.io/library/python:3.13-slim --name "m$MB" --cpus 2 --memory "$((MB + 1024))M" --json \
+  id=$(vx machine create "$(copy "$BASE" "d$MB")" --name "m$MB" --cpus 2 --memory "$((MB + 1024))M" --json \
     --command python3 --command -c -- "import os; os.environ['MB']='$MB'; exec($(python3 -c 'import sys; print(repr(sys.argv[1]))' "$FILL"))" | jq -er .id)
   timeout 180 vx machine wait "$id" running >/dev/null
   for _ in $(seq 180); do in_guest "$id" test -s /root/pid 2>/dev/null && break; sleep 1; done
@@ -40,9 +42,10 @@ for MB in 512 2048; do
   done
   point=$(vx machine capture "$id" --name "p$MB" --json | jq -er .id); vx point wait "$point" >/dev/null
   vx machine stop "$id" --force --wait >/dev/null
+  pdisk=$(vx point get "$point" --json | jq -er '.disks[0].disk'); fdisk=$(copy "$pdisk" "fd$MB")
   sleep 30; cold_caches
   mark=$(date '+%F %T'); t=$(now)
-  f=$(vx machine create --point "$point" --name "f$MB" --json | jq -er .id)
+  f=$(vx machine create "$fdisk" --point "$point" --name "f$MB" --json | jq -er .id)
   timeout 300 vx machine wait "$f" running >/dev/null
   in_guest "$f" true && say "from point, source stopped, to first command: $(since "$t") s" || say "from point: exec FAILED after $(since "$t") s"
   logs_since "$mark" | tee -a lazy/results.txt
