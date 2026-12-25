@@ -1,10 +1,11 @@
 # Forked pods: a slow program started once and copied, a burst of copies, one replica timed several times over, a
-# sleeping pod, and a public application, on a one-server virtax cluster on the runner itself.
+# sleeping pod, and public applications, an AI model server among them, on a one-server virtax cluster on the runner
+# itself.
 name: fork
 on:
   workflow_dispatch:
   push:
-    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/fork.sh", "e2e/warm.Dockerfile", "e2e/lib.sh", "Dockerfile", ".dockerignore", "go.mod", ".github/workflows/fork.yml"]
+    paths: ["cmd/**", "internal/**", "pkg/**", "deploy/**", "e2e/fork.sh", "e2e/apps.sh", "e2e/warm.Dockerfile", "e2e/lib.sh", "Dockerfile", ".dockerignore", "go.mod", ".github/workflows/fork.yml"]
 permissions:
   contents: read
 concurrency:
@@ -13,7 +14,7 @@ concurrency:
 jobs:
   e2e:
     runs-on: ubuntu-26.04
-    timeout-minutes: 75
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Probe the host

@@ -2,7 +2,8 @@
 # Forked pods: a slow-starting program is started once; its later replicas are restored from a point of it.
 # Then as many replicas as the host holds are forked at once and, for comparison, started cold, with the host's memory
 # read around both; one replica is timed cold and forked, several times over; an idle pod is hibernated and woken by a
-# request to its Service; and, last, the same is done with a public application this repository did not write.
+# request to its Service; then the same is done with a public application this repository did not write; and, last
+# (e2e/apps.sh), it and an AI model server are timed from kubectl scale to their first answered request.
 # Needs: vx (VIRTAX_API, VIRTAX_API_KEY), jq, kubectl, docker; IP, the server's address, with [cluster.api] there.
 # It is run on the one server virtax is on, with sudo: that is where memory is read. BURST sets the number of replicas.
 set -euo pipefail
@@ -377,7 +378,7 @@ say "the pod deleted while asleep is gone with its machine"
 say "PASSED"
 
 # --- A real application, unmodified: Spring PetClinic's REST server from its public image, a JVM with an in-memory
-# database. It is last, and in a shell of its own: whatever happens to it, what is above stands.
+# database. It is in a shell of its own: whatever happens to it, what is above stands.
 PETCLINIC=docker.io/springcommunity/spring-petclinic-rest:3.4.3
 petclinic() {
   local t p source copy a b prime
@@ -435,4 +436,12 @@ set +e
 (set -e; petclinic)
 real=$?
 set -e
-if ((real == 0)); then say "real app: PASSED"; else say "REAL APP FAILED (the results above do not depend on it)"; exit 1; fi
+failed=0
+if ((real == 0)); then say "real app: PASSED"; else say "REAL APP FAILED (the results above do not depend on it)"; failed=1; fi
+kubectl delete deployment petclinic --ignore-not-found --wait=true --timeout=120s >/dev/null || true
+until_ok 240 only 1 || true
+until_ok 240 gone || true
+
+# --- Time to the first answered request, for an AI model server and PetClinic, and the AI server woken by a request.
+source e2e/apps.sh
+exit "$failed"
