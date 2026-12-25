@@ -26,9 +26,8 @@ the same list of 6 vets. Earlier runs: [51770502005](../results/fork-2026-12-25.
 [51779916678](../results/fork-2026-12-25-run51779916678.txt).
 
 `e2e/pods.sh` (pods as machines: job exit codes, a LoadBalancer, a volume read by a second pod, machines and disks
-removed) passed too. `killtest`, `e2e.sh`, `install.sh` and `pods.sh` last passed together on 24 December, with probes,
-restart recovery and the template's wipe in them. Changes made since then to what a pod may ask for, to `$(VAR)` in
-commands, to the grace a deleted pod has and to the labels of public ports have unit tests only. The mesh's two tests
+removed), `e2e.sh` and `install.sh` passed again on 25 December on the current features. `killtest` last ran on
+24 December. The mesh's two tests
 that need a kernel were run in a network namespace (`unshare -n env MESH_NETNS=1 go test ./internal/mesh`).
 
 On 25 December `e2e/fork.sh` also passed, on virtax, the step where a forged pod is refused and the step that sends
@@ -36,6 +35,9 @@ every new replica 200 queries of its index before the host's memory is read agai
 ([run 51788550432](../results/fork-2026-12-25-run51788550432.txt)): 4 forked replicas were then using 265 MiB (66 a
 replica) and 4 cold ones 1558 MiB (389 a replica). In that run PetClinic's last request timed out; its whole
 comparison passed in run 51784570124.
+
+**Latest:** on 25 December all five workflows (`install`, `e2e`, `pods`, `test`, `fork`) ran on the current features.
+The first four passed, and every part of `fork` before PetClinic did.
 
 ## Numbers: nodes and pods
 

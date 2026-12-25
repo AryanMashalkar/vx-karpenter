@@ -13,7 +13,8 @@ server**, not what one cold start takes:
 | 4 more replicas | Forked | Cold |
 |---|---|---|
 | All Ready | 2.80 s | 221.42 s |
-| Host memory they took, right after, idle | 58 MiB (14 a replica) | 1537 MiB (384 a replica) |
+| Host memory they took, after 200 queries each ([later run](results/fork-2026-12-25-run51788550432.txt)) | 265 MiB (66 a replica) | 1558 MiB (389 a replica) |
+| Host memory they took, right after, idle (49 to 100 MiB forked over 5 runs) | 58 MiB (14 a replica) | 1537 MiB (384 a replica) |
 
 A sleeping pod answered a request through its Service in **1.03 s** (awake: under 0.01 s, median of 5).
 
