@@ -383,6 +383,43 @@ index 564f4926b..9b6a93296 100644
  export fn virtax_storage_finish(layer: *Layer) callconv(.c) void {
      layer.markWhole();
  }
+diff --git a/worker/storage/src/bin/virtax-storage-early.rs b/worker/storage/src/bin/virtax-storage-early.rs
+new file mode 100644
+index 000000000..67102ba5b
+--- /dev/null
++++ b/worker/storage/src/bin/virtax-storage-early.rs
+@@ -0,0 +1,31 @@
++//! The storage server alone, as `virtax-worker storage` runs it, so that it builds without the worker.
++
++use std::path::PathBuf;
++
++#[tokio::main]
++async fn main() -> std::process::ExitCode {
++    let mut config = None;
++    let mut blocks = PathBuf::from(virtax_storage::BLOCKS);
++    let mut link = PathBuf::from(virtax_storage::LINK);
++    let mut arguments = std::env::args().skip(1);
++    while let Some(argument) = arguments.next() {
++        match argument.as_str() {
++            "storage" => {}
++            "--config" => config = arguments.next().map(PathBuf::from),
++            "--blocks" => blocks = arguments.next().map(PathBuf::from).expect("a path"),
++            "--link" => link = arguments.next().map(PathBuf::from).expect("a path"),
++            other => panic!("no argument {other}"),
++        }
++    }
++    let config = virtax_storage::Config::load(&config.expect("--config")).expect("the configuration");
++    let telemetry = virtax_program::telemetry::init(
++        virtax_program::telemetry::Service::Storage,
++        Some(config.node.as_str()),
++        config.telemetry.as_ref(),
++    )
++    .expect("telemetry");
++    let stop = virtax_program::stop_on_signals().expect("signals");
++    let sockets = virtax_storage::Sockets { blocks, link };
++    let ran = virtax_storage::serve(config, virtax_storage::memory::module(), &sockets, stop).await;
++    telemetry.ended(ran.map_err(|error| format!("{error}")))
++}
 diff --git a/worker/storage/src/engine/memory.rs b/worker/storage/src/engine/memory.rs
 index a5fecbe7e..605cda570 100644
 --- a/worker/storage/src/engine/memory.rs

@@ -28,16 +28,19 @@ sudo dkms install -m virtax-host -v "$version"
 # The storage server.
 cd "$src"
 command -v rustup >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-VIRTAX_RELEASE=0.1.21 VIRTAX_COMMIT=$commit cargo build --release --locked --package virtax-storage
-bin=$(systemctl show -p ExecStart --value virtax-storage | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
-echo "storage server: $bin"
+VIRTAX_RELEASE=0.1.21 VIRTAX_COMMIT=$commit cargo build --release --locked --package virtax-storage --bin virtax-storage-early
+systemctl cat virtax-storage
+argv=$(systemctl show -p ExecStart --value virtax-storage | sed -n 's/.*argv\[\]=\([^;]*\) ;.*/\1/p')
+args=${argv#* }
+echo "storage server ran as: $argv"
+[ -n "$args" ]
+sudo install -m 755 target/release/virtax-storage-early /usr/local/bin/virtax-storage-early
 
 sudo systemctl stop virtax-worker virtax-storage
 sudo rmmod virtax_host
 sudo modprobe virtax_host
-sudo cp target/release/virtax-storage "$(readlink -f "$bin")"
 sudo mkdir -p /etc/systemd/system/virtax-storage.service.d
-printf '[Service]\nEnvironment=VIRTAX_EARLY=%s\n' "${EARLY:-1}" | sudo tee /etc/systemd/system/virtax-storage.service.d/early.conf >/dev/null
+printf '[Service]\nEnvironment=VIRTAX_EARLY=%s\nExecStart=\nExecStart=/usr/local/bin/virtax-storage-early %s\n' "${EARLY:-1}" "$args" | sudo tee /etc/systemd/system/virtax-storage.service.d/early.conf >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl start virtax-storage virtax-worker
 sleep 10
