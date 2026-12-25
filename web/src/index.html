@@ -27,6 +27,7 @@
     <button id="tour" aria-pressed="false" title="Directed tour (T)">Tour</button>
     <button id="director" aria-pressed="true" title="Camera follows events (C)">Camera</button>
     <button id="board" aria-pressed="false" title="Flat board (V)">Board</button>
+    <button id="sheet" aria-expanded="false" aria-controls="roster">Cluster</button>
     <button id="help-button" title="Keys (?)">Keys</button>
   </div>
 </header>
@@ -40,12 +41,21 @@
     <div class="buttons"><button id="logs">Read logs</button><button id="delete">Delete pod</button></div>
     <form id="exec"><label for="command">Run a command in it</label>
       <div class="line"><input type="text" id="command" autocomplete="off" spellcheck="false" placeholder="uname -a" maxlength="1000"><button>Run</button></div></form>
-    <p id="replay-note" class="hint" hidden>This is a replay: actions are off. Output below is what was recorded.</p>
+    <p id="replay-note" class="hint" hidden>This is a read-only replay: these show what was recorded.</p>
     <pre id="output" tabindex="0" aria-label="Command output and logs" hidden></pre>
   </div>
 </aside>
 
+<div id="timers" hidden aria-live="off"></div>
 <p id="caption" role="status" aria-live="polite"></p>
+
+<section id="ending" hidden aria-labelledby="ending-title">
+  <h2 id="ending-title">Restored,<br>not booted</h2>
+  <dl id="ending-numbers"></dl>
+  <p id="ending-note"></p>
+  <p class="project">vx-karpenter</p>
+  <div class="buttons"><button id="again">Watch again</button><button id="explore">Look around</button></div>
+</section>
 
 <footer id="timeline">
   <div id="player" hidden>

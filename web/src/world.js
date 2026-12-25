@@ -1,5 +1,6 @@
-// The 3D view: it places what the model holds, plays what happened, and moves the camera to what matters.
-// Where things stand and how they fly is illustration; what exists, its state and every number come from the data.
+// The 3D view: it places what the model holds, stages the beat that is playing, and moves the camera to it. Where
+// things stand and how they fly is illustration; what exists, its state and every number come from the data.
+// What a beat shows depends only on the beat and how old it is, so that scrubbing gives the same picture as playing.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -9,189 +10,213 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import * as make from './models.js';
 import * as env from './environment.js';
 import { podKey } from './reducer.js';
+import { FLIGHT } from './film.js';
+import { POINT, HARBOR, restoredSlot, serverSlot, machineSlot, serviceSlot, slots } from './layout.js';
+import { createQuality, LEVELS } from './controls.js';
 
-const { COLOR } = make;
+const { COLOR, dispose } = make;
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
-const POINT = V(0, 0, -9);
-const HARBOR = V(12.5, 0, -2);
-const SERVER = V(-12.5, 0, -6);
-const SLOTS = [V(-4, 0, 1.5), V(4, 0, 2), V(-9.5, 0, 1), V(2, 0, 8.5), V(-5.5, 0, 8.5), V(9, 0, 8), V(-12.5, 0, 8), V(8, 0, -8)];
-const FLIGHT = 2.6;
+const P = V(...POINT);
+const H = V(...HARBOR);
+const clamp = (x) => Math.min(1, Math.max(0, x));
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+const smooth = (a, b, x) => ease(clamp((x - a) / (b - a)));
+const TRAIL = 40;
 
 export function createWorld(canvas, { reduced, keepQuality, onPick }) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2('#10264a', 0.0065);
-  const camera = new THREE.PerspectiveCamera(38, 1, 0.5, 900);
+  scene.fog = new THREE.FogExp2('#163058', 0.0058);
+  const camera = new THREE.PerspectiveCamera(36, 1, 0.5, 900);
   camera.position.set(0, 17, 36);
 
   const sky = env.sky();
   const floor = env.ice();
   const snow = env.snow();
   // Under the mirror, for when the mirror is given up.
-  const solid = new THREE.Mesh(new THREE.CircleGeometry(200, 64), new THREE.MeshBasicMaterial({ color: '#0a1d36' }));
-  solid.rotation.x = -Math.PI / 2;
-  solid.position.y = -0.3;
+  const solid = env.flatIce();
   scene.add(sky, env.mountains(), solid, floor, snow);
   scene.add(new THREE.HemisphereLight('#8fb8ff', '#0a1224', 1.5));
-  const moon = new THREE.DirectionalLight('#bcd6ff', 1.6);
+  const moon = new THREE.DirectionalLight('#bcd6ff', 1.8);
   moon.position.set(-14, 22, 10);
-  const dusk = new THREE.DirectionalLight('#ff9a66', 1.0);
+  const dusk = new THREE.DirectionalLight('#ff9a66', 1.3);
   dusk.position.set(10, 4, -30);
   scene.add(moon, dusk);
 
   const crystal = make.point();
-  crystal.position.copy(POINT);
+  crystal.position.copy(P);
   scene.add(crystal);
 
   const harbor = new THREE.Mesh(new THREE.TorusGeometry(4.4, 0.05, 8, 100), new THREE.MeshBasicMaterial({ color: COLOR.machine.clone().multiplyScalar(0.8), toneMapped: false }));
   harbor.rotation.x = Math.PI / 2;
-  harbor.position.copy(HARBOR).setY(0.05);
+  harbor.position.copy(H).setY(0.05);
+  harbor.visible = false;
   scene.add(harbor);
 
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.48, 0.5, 0.9);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.55, 0.55, 0.88);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = !reduced;
-  controls.maxPolarAngle = Math.PI * 0.47;
-  controls.minDistance = 6;
-  controls.maxDistance = 140;
+  controls.maxPolarAngle = Math.PI * 0.48;
+  controls.minDistance = 5;
+  controls.maxDistance = 160;
   controls.target.set(0, 2, -1);
   let handsOn = 0; // until when the camera is the viewer's
-  controls.addEventListener('start', () => { handsOn = clock + 1e9; director.shot = null; });
-  controls.addEventListener('end', () => { handsOn = clock + 12; });
+  controls.addEventListener('start', () => { handsOn = Infinity; });
+  controls.addEventListener('end', () => { handsOn = clock + 10; });
 
-  const nodes = new Map(); // name -> {object, at, thaw, target, ...}
-  const pods = new Map(); // uid -> {object, pod}
+  const nodes = new Map(); // key (claim name, or node name) -> entry
+  const alias = new Map(); // node name -> key
+  const pods = new Map(); // uid -> entry
   const services = new Map();
   const effects = new Set();
-  const director = { on: !reduced, shot: null, queue: [] };
+  const places = { restored: slots(), server: slots(), machine: slots() };
+  const flights = new Map(); // node key -> {ghost, ribbon, ring}
+  const lastSeen = new Map(); // ns/name -> where a pod was
+  let directing = !reduced;
+  let chosen = null;
   let clock = 0;
-  let pulse = 0;
   let pointLit = 1;
-  let selected = null;
   let inset = { left: 0, right: 0, top: 0, bottom: 0 };
+  let staged = null;
 
-  // ---- placing
+  // ---- what there is
 
-  const slotOf = new Map();
-  function place(name, kind) {
-    if (kind === 'server') {
-      const n = [...nodes.values()].filter((x) => x.kind === 'server').length;
-      return SERVER.clone().add(V(n * 5.5, 0, -n));
+  function nodeEntry(key, kind) {
+    let e = nodes.get(key);
+    if (e) {
+      if (e.leaving !== null) { e.leaving = null; e.object.scale.setScalar(1); e.object.position.copy(e.at); }
+      return e;
     }
-    if (kind === 'virtual') return HARBOR.clone();
-    const used = new Set(slotOf.values());
-    let i = SLOTS.findIndex((_, k) => !used.has(k));
-    if (i < 0) i = slotOf.size % SLOTS.length;
-    slotOf.set(name, i);
-    return SLOTS[i].clone();
-  }
-
-  function nodeEntry(name, kind) {
-    let e = nodes.get(name);
-    if (e) return e;
-    const at = place(name, kind);
+    const at = kind === 'virtual' ? H.clone() : V(...(kind === 'server' ? serverSlot(places.server.take(key)) : restoredSlot(places.restored.take(key))));
     const object = kind === 'virtual' ? new THREE.Group() : make.node(kind);
     object.position.copy(at);
-    object.userData.id = `node:${name}`;
+    object.userData.id = `node:${key}`;
     scene.add(object);
-    e = { name, kind, object, at, thaw: 1, target: 1, flying: 0, pods: 0 };
-    nodes.set(name, e);
+    e = { key, name: key, kind, object, at, thaw: 1, target: 1, pods: 0, leaving: null };
+    nodes.set(key, e);
     return e;
   }
 
-  function drop(name) {
-    const e = nodes.get(name);
-    if (!e) return;
+  function dropNode(key) {
+    const e = nodes.get(key);
     scene.remove(e.object);
-    nodes.delete(name);
-    slotOf.delete(name);
+    dispose(e.object);
+    nodes.delete(key);
+    places.restored.free(key);
+    places.server.free(key);
+    dropFlight(key);
   }
+
+  function dropPod(uid) {
+    const e = pods.get(uid);
+    scene.remove(e.object);
+    dispose(e.object);
+    pods.delete(uid);
+    places.machine.free(uid);
+  }
+
+  const cued = () => new Set(staged?.kind === 'restore' ? staged.nodes : []);
 
   function sync(model) {
     const state = model.state;
     if (!state) return;
     pointLit = state.points.length === 0 || state.points.some((p) => p.ready) ? 1 : 0;
 
-    const claims = new Map(state.claims.map((c) => [c.node || c.name, c]));
+    const byNode = new Map(state.claims.map((c) => [c.node || c.name, c]));
     const wanted = new Map();
-    for (const c of state.claims) wanted.set(c.node || c.name, { kind: 'restored', claim: c });
-    for (const n of state.nodes) wanted.set(n.name, { kind: n.kind, node: n, claim: claims.get(n.name) });
-    for (const [name, w] of wanted) {
-      const e = nodeEntry(name, w.kind);
+    for (const c of state.claims) wanted.set(c.name, { kind: 'restored', claim: c, name: c.node || c.name });
+    for (const n of state.nodes) {
+      const claim = byNode.get(n.name);
+      const key = claim?.name ?? alias.get(n.name) ?? n.name;
+      wanted.set(key, { kind: n.kind, node: n, claim: claim ?? wanted.get(key)?.claim, name: n.name });
+    }
+    for (const [key, w] of wanted) {
+      alias.set(w.name, key);
+      const e = nodeEntry(key, w.kind);
       const c = w.claim;
+      e.name = w.name;
       e.node = w.node;
       e.claim = c;
       e.deleting = c?.deleting || w.node?.deleting;
       // How far it has thawed says how far the restore has come.
-      e.target = w.node?.ready ? 1 : c?.marks.registered ? 0.62 : c?.marks.launched ? 0.35 : c ? 0.08 : 0.4;
-      if (e.deleting) e.target = 0.1;
+      e.target = w.node?.ready ? 1 : c?.marks.registered ? 0.62 : c?.marks.launched ? 0.35 : c ? 0.1 : 0.4;
+      if (e.deleting) e.target = 0.15;
     }
-    for (const name of nodes.keys()) if (!wanted.has(name)) drop(name);
+    const keep = cued();
+    for (const [key, e] of [...nodes]) {
+      if (wanted.has(key) || keep.has(key)) continue;
+      if (!model.animate) dropNode(key);
+      else if (e.leaving === null) {
+        e.leaving = 0;
+        burst(e.at, COLOR.ice, 140, P.clone().setY(4));
+      }
+    }
+    harbor.visible = state.nodes.some((n) => n.kind === 'virtual') || state.pods.some((p) => p.machine);
 
     const counts = new Map();
     const seen = new Set();
-    let craftIndex = 0;
-    const machines = state.pods.filter((p) => p.machine).length;
     // Demo pods first, so that they are never the ones left out.
     const ordered = [...state.pods].sort((a, b) => Number(b.actions) - Number(a.actions));
     let waiting = 0;
     for (const p of ordered) {
       seen.add(p.uid);
       let e = pods.get(p.uid);
-      if (e && e.machine !== p.machine) { scene.remove(e.object); pods.delete(p.uid); e = undefined; }
+      if (e && e.machine !== p.machine) { dropPod(p.uid); e = undefined; }
       if (!e) {
-        e = { object: p.machine ? make.craft() : make.lantern(), machine: p.machine, to: V(0, 0, 0), born: clock };
+        e = { object: p.machine ? make.machine() : make.lantern(), machine: p.machine, to: V(0, 0, 0), born: (clock + pods.size) % 7, fresh: true };
         e.object.userData.id = `pod:${p.uid}`;
-        e.object.position.copy(p.machine ? POINT.clone().setY(5) : POINT.clone().setY(8));
         scene.add(e.object);
         pods.set(p.uid, e);
-        e.fresh = true;
       }
       e.pod = p;
-      const host = nodes.get(p.node);
+      const host = nodes.get(alias.get(p.node));
       let visible = true;
-      if (p.machine) {
-        const a = (craftIndex++ / Math.max(machines, 3)) * Math.PI * 2 + 0.6;
-        e.to.set(HARBOR.x + Math.cos(a) * 3.1, 2.1, HARBOR.z + Math.sin(a) * 3.1);
-      } else if (host) {
-        const i = counts.get(p.node) ?? 0;
-        counts.set(p.node, i + 1);
-        visible = i < 9;
-        e.to.copy(host.at).add(V(((i % 3) - 1) * 0.66, 1.28, (Math.floor(i / 3) - 1) * 0.62 + 0.1));
+      if (p.machine) e.to.set(...machineSlot(places.machine.take(p.uid)));
+      else if (host && host.kind !== 'virtual') {
+        const i = counts.get(host.key) ?? 0;
+        counts.set(host.key, i + 1);
+        visible = i < 6;
+        e.to.copy(host.at).add(V(((i % 3) - 1) * 0.72, 1.18, 0.3 + Math.floor(i / 3) * 0.72));
       } else {
         // Waiting for a node: in a line before the point.
-        visible = p.actions && waiting < 8;
-        e.to.set(POINT.x - 3.5 + waiting++ * 1.0, 5.2 + (waiting % 2) * 0.4, POINT.z + 5);
+        visible = p.actions && waiting < 16;
+        e.to.set(P.x - 3.5 + (waiting % 8), 1.6 + Math.floor(waiting / 8) * 0.9, P.z + 6.5);
+        waiting++;
       }
-      e.object.visible = visible;
-      e.object.scale.setScalar(p.actions ? 1 : 0.62);
-      const color = p.phase === 'Failed' || p.deleting ? COLOR.error : p.phase === 'Running' ? (p.machine ? COLOR.machine : COLOR.warm) : p.phase === 'Succeeded' ? COLOR.server : COLOR.ice;
-      e.color = color;
+      e.waiting = !p.node;
+      e.shown = visible;
+      e.size = p.actions || p.machine ? 1 : 0.6;
+      e.color = p.phase === 'Failed' || p.deleting ? COLOR.error : p.phase === 'Running' ? (p.machine ? COLOR.machine : COLOR.warm) : p.phase === 'Succeeded' ? COLOR.server : COLOR.ice;
       e.strength = !p.actions && !p.machine ? 0.55 : p.phase === 'Running' && p.ready ? 1.8 : 1.1;
-      if (e.fresh && !model.animate) e.object.position.copy(e.to);
+      if (e.fresh) e.object.position.copy(p.machine || !model.animate ? e.to : P.clone().setY(8));
       e.fresh = false;
+      lastSeen.set(podKey(p), e.to.clone());
     }
-    for (const [uid, e] of pods) if (!seen.has(uid)) { burst(e.object.position, e.color ?? COLOR.ice, 30, null); scene.remove(e.object); pods.delete(uid); }
-    for (const [name, e] of nodes) e.pods = counts.get(name) ?? 0;
+    for (const [uid, e] of [...pods]) {
+      if (seen.has(uid)) continue;
+      if (model.animate) burst(e.object.position, e.color ?? COLOR.ice, 30, null);
+      dropPod(uid);
+    }
+    for (const e of nodes.values()) e.pods = counts.get(e.key) ?? 0;
 
     syncServices(state);
-    if (!model.animate) for (const e of nodes.values()) { e.thaw = e.target; e.flying = 0; e.object.visible = true; }
+    if (!model.animate) for (const e of nodes.values()) e.thaw = e.target;
   }
 
   function syncServices(state) {
     const byKey = new Map(state.pods.map((p) => [podKey(p), p.uid]));
-    // Those with a public address, or in the demo namespace: the rest would be noise.
-    const shown = state.services.filter((s) => s.ingress?.length || s.ns === state.cluster.namespace).slice(0, 4);
+    // Those with a public address, or in the demo namespace: the rest would be noise. Public ones first.
+    const shown = state.services.filter((s) => s.ingress?.length || s.ns === state.cluster.namespace)
+      .sort((a, b) => Number(Boolean(b.ingress?.length)) - Number(Boolean(a.ingress?.length))).slice(0, 4);
     const names = new Set();
+    const front = Math.max(1, ...[...nodes.values()].filter((n) => n.kind === 'restored').map((n) => n.at.z));
     shown.forEach((s, i) => {
       const id = `${s.ns}/${s.name}`;
       names.add(id);
@@ -205,221 +230,464 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
         services.set(id, e);
       }
       e.service = s;
-      e.object.position.set((i - (shown.length - 1) / 2) * 7, 0, 11.5);
+      e.object.position.set(...serviceSlot(i, shown.length, front));
       const targets = s.pods.map((k) => byKey.get(k)).filter(Boolean).slice(0, 8);
       for (const uid of targets) {
         if (e.routes.has(uid)) continue;
-        const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: COLOR.route, transparent: true, opacity: 0.35 }));
+        const line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: COLOR.route, transparent: true, opacity: 0.3 }));
         const dots = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(15), 3)),
           new THREE.PointsMaterial({ color: COLOR.route.clone().multiplyScalar(2), size: 0.2, toneMapped: false }));
         line.frustumCulled = dots.frustumCulled = false;
         scene.add(line, dots);
         e.routes.set(uid, { line, dots, curve: new THREE.QuadraticBezierCurve3(V(0, 0, 0), V(0, 0, 0), V(0, 0, 0)) });
       }
-      for (const [uid, r] of e.routes) if (!targets.includes(uid)) { scene.remove(r.line, r.dots); e.routes.delete(uid); }
+      for (const [uid, r] of [...e.routes]) if (!targets.includes(uid)) { removeRoute(r); e.routes.delete(uid); }
     });
-    for (const id of services.keys()) if (!names.has(id)) removeService(id);
+    for (const id of [...services.keys()]) if (!names.has(id)) removeService(id);
+  }
+
+  function removeRoute(r) {
+    scene.remove(r.line, r.dots);
+    dispose(r.line);
+    dispose(r.dots);
   }
 
   function removeService(id) {
     const e = services.get(id);
-    for (const r of e.routes.values()) scene.remove(r.line, r.dots);
+    for (const r of e.routes.values()) removeRoute(r);
     scene.remove(e.object);
+    dispose(e.object);
     services.delete(id);
   }
 
-  // ---- what happened
+  // ---- effects that play once
+
+  function once(object, life, step) {
+    scene.add(object);
+    let age = 0;
+    const fx = (dt) => {
+      age += dt;
+      step(dt, age);
+      if (age < life) return false;
+      scene.remove(object);
+      dispose(object);
+      return true;
+    };
+    fx.end = () => fx(life);
+    effects.add(fx);
+  }
 
   function burst(from, color, count, home) {
     if (reduced) return;
     const positions = new Float32Array(count * 3);
     const velocity = [];
     for (let i = 0; i < count; i++) {
-      positions.set([from.x + Math.random() - 0.5, from.y + Math.random() * 1.6, from.z + Math.random() - 0.5], i * 3);
+      positions.set([from.x + (Math.random() - 0.5) * 3, from.y + Math.random() * 2, from.z + (Math.random() - 0.5) * 2], i * 3);
       velocity.push(V((Math.random() - 0.5) * 5, Math.random() * 4, (Math.random() - 0.5) * 5));
     }
     const g = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const points = new THREE.Points(g, new THREE.PointsMaterial({ color: color.clone().multiplyScalar(1.8), size: 0.16, transparent: true, toneMapped: false, depthWrite: false }));
     points.frustumCulled = false;
-    scene.add(points);
-    let age = 0;
-    effects.add((dt) => {
-      age += dt;
+    const p = V(0, 0, 0);
+    const pull = V(0, 0, 0);
+    once(points, 2.4, (dt, age) => {
       for (let i = 0; i < count; i++) {
-        const p = V(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
-        velocity[i].multiplyScalar(1 - dt * 1.4);
-        if (home && age > 0.5) velocity[i].add(home.clone().sub(p).multiplyScalar(dt * 4));
+        p.fromArray(positions, i * 3);
+        velocity[i].multiplyScalar(1 - Math.min(1, dt * 1.4));
+        if (home && age > 0.5) velocity[i].add(pull.copy(home).sub(p).multiplyScalar(dt * 4));
         p.addScaledVector(velocity[i], dt);
-        positions.set([p.x, p.y, p.z], i * 3);
+        p.toArray(positions, i * 3);
       }
       g.attributes.position.needsUpdate = true;
       points.material.opacity = Math.max(0, 1 - age / 2.4);
-      if (age < 2.4) return false;
-      scene.remove(points);
-      g.dispose();
-      return true;
     });
   }
+
+  const ringMesh = (color) => {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 72), new THREE.MeshBasicMaterial({ color: color.clone().multiplyScalar(2), transparent: true, toneMapped: false, side: THREE.DoubleSide, depthWrite: false }));
+    ring.rotation.x = -Math.PI / 2;
+    return ring;
+  };
 
   function ripple(at, color, reach = 8) {
     if (reduced) return;
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.94, 1, 72), new THREE.MeshBasicMaterial({ color: color.clone().multiplyScalar(2), transparent: true, toneMapped: false, side: THREE.DoubleSide, depthWrite: false }));
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.copy(at).setY(0.02);
-    scene.add(ring);
-    let age = 0;
-    effects.add((dt) => {
-      age += dt;
+    const ring = ringMesh(color);
+    ring.position.copy(at).setY(0.03);
+    once(ring, 1.6, (_, age) => {
       ring.scale.setScalar(1 + ease(Math.min(1, age / 1.6)) * reach);
       ring.material.opacity = Math.max(0, 1 - age / 1.6);
-      if (age < 1.6) return false;
-      scene.remove(ring);
-      return true;
-    });
-  }
-
-  function beam(at, color) {
-    if (reduced) return;
-    const material = new THREE.ShaderMaterial({
-      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
-      uniforms: { color: { value: color }, strength: { value: 0 } },
-      vertexShader: 'varying float y; varying vec3 n; varying vec3 v; void main(){ y = uv.y; n = normalize(normalMatrix*normal); vec4 p = modelViewMatrix*vec4(position,1.); v = -p.xyz; gl_Position = projectionMatrix*p; }',
-      fragmentShader: 'uniform vec3 color; uniform float strength; varying float y; varying vec3 n; varying vec3 v; void main(){ float edge = pow(abs(dot(normalize(n), normalize(v))), 2.5); gl_FragColor = vec4(color, strength*edge*pow(1.-y, 2.)); }',
-    });
-    const column = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 2.2, 12, 32, 1, true), material);
-    column.position.copy(at).setY(6.6);
-    scene.add(column);
-    let age = 0;
-    effects.add((dt) => {
-      age += dt;
-      material.uniforms.strength.value = 0.7 * Math.sin(Math.min(1, age / 1.8) * Math.PI);
-      if (age < 1.8) return false;
-      scene.remove(column);
-      material.dispose();
-      return true;
-    });
-  }
-
-  // fly carries a copy of the point's node to where the new node will stand.
-  function fly(e) {
-    pulse = 1;
-    ripple(POINT, COLOR.ice, 11);
-    if (reduced) return;
-    const ghost = make.node();
-    ghost.userData.thaw(0);
-    scene.add(ghost);
-    e.object.visible = false;
-    e.flying = FLIGHT;
-    const from = POINT.clone().setY(3.1);
-    const curve = new THREE.CubicBezierCurve3(from, from.clone().add(V(0, 7, 4)), e.at.clone().add(V(0, 8, 0)), e.at.clone());
-    let age = 0;
-    let trail = 0;
-    e.ghost = ghost;
-    effects.add((dt) => {
-      age += dt;
-      const t = ease(Math.min(1, age / FLIGHT));
-      curve.getPoint(t, ghost.position);
-      ghost.scale.setScalar(0.45 + 0.55 * t);
-      ghost.rotation.y = (1 - t) * Math.PI * 1.5;
-      if ((trail -= dt) < 0) { trail = 0.14; burst(ghost.position, COLOR.ice, 9, null); }
-      if (age < FLIGHT) return false;
-      scene.remove(ghost);
-      e.flying = 0;
-      e.ghost = null;
-      e.object.visible = true;
-      ripple(e.at, COLOR.ice, 4);
-      return true;
     });
   }
 
   function happen(h) {
-    const node = nodes.get(h.name) ?? [...nodes.values()].find((e) => e.claim?.name === h.name);
-    if (h.type === 'restore' && node) {
-      node.thaw = 0;
-      fly(node);
-      shoot({ kind: 'flight', of: node, length: FLIGHT + 1.2, rank: 3 });
-    } else if (h.type === 'node-ready' && node) {
-      beam(node.at, COLOR.warm);
-      ripple(node.at, COLOR.warm, 6);
-      shoot({ kind: 'node', of: node, length: 3, rank: 2 });
-    } else if (h.type === 'node-gone' && node) {
-      burst(node.at, COLOR.ice, 160, POINT.clone().setY(4));
-      shoot({ kind: 'wide', length: 4, rank: 3 });
-    } else if (h.type === 'pod' && h.machine) {
-      pulse = 0.5;
-      shoot({ kind: 'harbor', length: 5, rank: 4 });
+    if (h.type === 'node-ready') {
+      const e = nodes.get(h.name);
+      if (e) ripple(e.at, COLOR.warm, 5);
     } else if (h.type === 'pod-running') {
-      const e = [...pods.values()].find((p) => podKey(p.pod) === h.name);
-      if (e) ripple(e.to.clone(), e.machine ? COLOR.machine : COLOR.warm, 2.5);
-      shoot(h.machine ? { kind: 'harbor', length: 3, rank: 2 } : { kind: 'service', of: nodes.get(h.node), length: 3, rank: 1 });
-    } else if (h.type === 'scale' && h.to > h.from) {
-      shoot({ kind: 'point', length: 2.4, rank: 2 });
+      const at = lastSeen.get(h.name);
+      if (at) ripple(at, h.machine ? COLOR.machine : COLOR.warm, 2.5);
     } else if (h.type === 'action' && h.kind === 'exec') {
-      const e = [...pods.values()].find((p) => podKey(p.pod) === h.pod);
-      if (e) { ripple(e.to.clone(), COLOR.route, 2); shoot({ kind: 'thing', of: e, length: 3.5, rank: 4 }); }
+      const at = lastSeen.get(h.pod);
+      if (at) ripple(at, COLOR.route, 2);
     }
+  }
+
+  // ---- the set piece: a copy of the point's node flies to where the new node will stand
+
+  const beamMaterial = () => new THREE.ShaderMaterial({
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    uniforms: { color: { value: COLOR.ice.clone() }, strength: { value: 0 } },
+    vertexShader: 'varying float y; varying vec3 n; varying vec3 v; void main(){ y = uv.y; n = normalize(normalMatrix*normal); vec4 p = modelViewMatrix*vec4(position,1.); v = -p.xyz; gl_Position = projectionMatrix*p; }',
+    fragmentShader: 'uniform vec3 color; uniform float strength; varying float y; varying vec3 n; varying vec3 v; void main(){ float edge = pow(abs(dot(normalize(n), normalize(v))), 2.); gl_FragColor = vec4(color, strength*edge*pow(1.-y, 1.6)); }',
+  });
+  const column = (top, bottom, height) => new THREE.Mesh(new THREE.CylinderGeometry(top, bottom, height, 40, 1, true), beamMaterial());
+
+  function flight(key, at) {
+    let f = flights.get(key);
+    if (f) return f;
+    const from = P.clone().setY(3.4);
+    const curve = new THREE.CubicBezierCurve3(from, from.clone().add(V(0, 8, 5)), at.clone().add(V(0, 11, -1)), at.clone());
+    const ghost = make.node();
+    ghost.userData.thaw(0);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL * 6), 3));
+    const fade = new Float32Array(TRAIL * 6);
+    for (let i = 0; i < TRAIL; i++) for (let s = 0; s < 2; s++) fade.set([0.55, 0.9, 1].map((c) => c * (i / TRAIL) ** 2), (i * 2 + s) * 3);
+    geometry.setAttribute('color', new THREE.BufferAttribute(fade, 3));
+    geometry.setIndex([...Array(TRAIL - 1).keys()].flatMap((i) => [i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2]));
+    const ribbon = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+    ribbon.frustumCulled = false;
+    const ring = ringMesh(COLOR.ice);
+    ring.position.copy(at).setY(0.04);
+    const flash = column(1.6, 3.2, 14);
+    flash.position.copy(at).setY(7);
+    scene.add(ghost, ribbon, ring, flash);
+    f = { ghost, ribbon, ring, flash, curve, parts: [ghost, ribbon, ring, flash] };
+    flights.set(key, f);
+    return f;
+  }
+
+  function dropFlight(key) {
+    const f = flights.get(key);
+    if (!f) return;
+    for (const part of f.parts) { scene.remove(part); dispose(part); }
+    flights.delete(key);
+  }
+
+  const along = V(0, 0, 0);
+  const side = V(0, 0, 0);
+  const tail = V(0, 0, 0);
+  function flyFrame(f, timer, age) {
+    const u = clamp((age - timer.launch) / FLIGHT);
+    const t = ease(u);
+    const flying = age > timer.launch && age < timer.land;
+    f.ghost.visible = flying;
+    f.curve.getPoint(t, f.ghost.position);
+    f.ghost.scale.setScalar(0.55 + 0.45 * t);
+    f.ghost.rotation.y = (1 - t) * Math.PI;
+    f.ghost.rotation.z = Math.sin(t * Math.PI) * -0.18;
+    // The ribbon lies along the way already flown, and runs out after landing.
+    const gone = clamp((age - timer.land) / 900);
+    f.ribbon.visible = !reduced && age > timer.launch && gone < 1;
+    if (f.ribbon.visible) {
+      const p = f.ribbon.geometry.attributes.position;
+      const newest = ease(u);
+      const oldest = ease(clamp(u - 0.42 + gone * 0.42));
+      for (let i = 0; i < TRAIL; i++) {
+        const w = oldest + (newest - oldest) * (i / (TRAIL - 1));
+        f.curve.getPoint(w, tail);
+        f.curve.getTangent(clamp(w), along);
+        side.copy(camera.position).sub(tail).cross(along).normalize().multiplyScalar((i / TRAIL) * 0.75 * (1 - gone));
+        p.setXYZ(i * 2, tail.x + side.x, tail.y + 1 + side.y, tail.z + side.z);
+        p.setXYZ(i * 2 + 1, tail.x - side.x, tail.y + 1 - side.y, tail.z - side.z);
+      }
+      p.needsUpdate = true;
+    }
+    const since = (age - timer.land) / 1300;
+    f.ring.visible = !reduced && since > 0 && since < 1;
+    f.ring.scale.setScalar(2 + (1 - (1 - clamp(since)) ** 3) * 7);
+    f.ring.material.opacity = (1 - clamp(since)) * 0.9;
+    f.flash.visible = !reduced && since > 0 && since < 1;
+    f.flash.material.uniforms.strength.value = (1 - clamp(since)) ** 2 * 0.9;
+    return flying;
+  }
+
+  // A beam that brings a pod machine into being.
+  const birth = column(0.45, 1.15, 13);
+  birth.visible = false;
+  scene.add(birth);
+
+  // ---- the card: output, standing in the world beside the pod it came from
+
+  const paper = document.createElement('canvas');
+  paper.width = 1024;
+  paper.height = 576;
+  const texture = new THREE.CanvasTexture(paper);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  const card = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 7.2), new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
+  card.renderOrder = 10;
+  card.visible = false;
+  const leader = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3)),
+    new THREE.LineBasicMaterial({ color: COLOR.machine, transparent: true, opacity: 0.7 }));
+  leader.frustumCulled = false;
+  leader.visible = false;
+  scene.add(card, leader);
+  let painted = '';
+
+  const wrap = (text, width) => text.split('\n').flatMap((line) => (line.length ? line.match(new RegExp(`.{1,${width}}`, 'g')) : ['']));
+
+  const LINE = 48;
+  const shape = () => (portrait() ? [660, 26] : [1024, 44]);
+  const cardPixels = (data) => 150 + wrap(data.text, shape()[1]).slice(-9).length * LINE + (data.code ? LINE : 0);
+  let tall = 576; // the height of the card in pixels of its canvas, 1024 wide
+  function paint(data, chars) {
+    const [wide, cols] = shape();
+    const stamp = `${data.title}|${data.text}|${chars}|${wide}`;
+    if (stamp === painted) return;
+    painted = stamp;
+    const height_ = cardPixels(data);
+    if (height_ !== tall || wide !== paper.width) {
+      tall = height_;
+      paper.width = wide;
+      paper.height = tall;
+      texture.dispose(); // a canvas of a new size is a new texture to the GPU
+    }
+    const g = paper.getContext('2d');
+    g.clearRect(0, 0, wide, tall);
+    g.fillStyle = 'rgba(4,9,23,.94)';
+    g.beginPath();
+    g.roundRect(2, 2, wide - 4, tall - 4, 22);
+    g.fill();
+    g.strokeStyle = '#b98ae8';
+    g.lineWidth = 3;
+    g.stroke();
+    g.fillStyle = '#d9a0ff';
+    g.font = '600 38px ui-monospace, Menlo, Consolas, monospace';
+    g.fillText(wrap(`${data.shell ? '$ ' : ''}${data.title}`, cols - 4)[0], 34, 64);
+    g.fillStyle = 'rgba(185,138,232,.35)';
+    g.fillRect(34, 88, wide - 68, 2);
+    g.fillStyle = '#dbe8f8';
+    g.font = '36px ui-monospace, Menlo, Consolas, monospace';
+    const shown = wrap(data.text.slice(0, chars), cols).slice(-9);
+    shown.forEach((line, i) => g.fillText(line, 34, 140 + i * LINE));
+    if (chars < data.text.length) {
+      g.fillRect(34 + g.measureText(shown.at(-1) ?? '').width + 4, 110 + (shown.length - 1) * LINE, 18, 38);
+    } else if (data.code) {
+      g.fillStyle = '#ff9a9a';
+      g.fillText(`exit ${data.code}`, 34, 140 + shown.length * LINE);
+    }
+    texture.needsUpdate = true;
+  }
+
+  const portrait = () => camera.aspect < 0.9;
+  function cardPlace(at) {
+    return portrait() ? at.clone().add(V(0, 4.4, 0)) : at.clone().add(V(5.8, 1.1, 0));
+  }
+
+  // ---- the beat
+
+  const podsOf = (beat) => beat.pods.map((k) => lastSeen.get(k)).filter(Boolean);
+  const nodesOfBeat = (beat) => beat.nodes.map((k) => nodes.get(k) ?? nodes.get(alias.get(k))).filter(Boolean);
+
+  function stage(beat, age) {
+    if (beat !== staged) {
+      const left = staged;
+      staged = beat;
+      if (beat?.kind === 'node-gone') beat.where ??= nodesOfBeat(beat).map((n) => n.at.clone());
+      if (left?.kind === 'restore') for (const key of [...flights.keys()]) dropFlight(key);
+    }
+    const restoring = beat?.kind === 'restore' ? new Map(beat.timers.map((t) => [t.name, t])) : null;
+    let pulse = 0;
+    for (const e of nodes.values()) if (e.leaving === null && e.kind !== 'virtual') e.object.visible = true;
+    if (restoring) {
+      for (const [key, timer] of restoring) {
+        const e = nodeEntry(key, 'restored');
+        const f = flight(key, e.at);
+        flyFrame(f, timer, age);
+        e.object.visible = age >= timer.land;
+        if (age < timer.land) e.thaw = 0;
+        pulse = Math.max(pulse, age < timer.launch - 500 ? 0 : clamp(1 - Math.abs(age - timer.launch) / 500));
+      }
+    }
+    // A pod machine is born out of a beam of light.
+    const born = beat?.kind === 'born' ? new Set(beat.pods) : null;
+    birth.visible = false;
+    for (const e of pods.values()) {
+      let size = e.size;
+      e.object.visible = e.shown;
+      if (born?.has(podKey(e.pod))) {
+        size *= smooth(700, 1900, age);
+        birth.visible = !reduced && age < 2600;
+        birth.position.copy(e.to).setY(e.to.y + 4.4);
+        birth.material.uniforms.color.value.copy(COLOR.machine);
+        birth.material.uniforms.strength.value = smooth(0, 600, age) * (1 - smooth(1500, 2600, age)) * 0.6;
+      }
+      e.object.scale.setScalar(Math.max(0.001, size));
+    }
+    const data = beat?.card;
+    const at = data && podsOf(beat)[0];
+    card.visible = leader.visible = Boolean(at) && age > 500;
+    if (card.visible) {
+      paint(data, reduced ? data.text.length : Math.floor(data.text.length * clamp((age - 900) / Math.min(2600, beat.hold * 0.55))));
+      card.position.copy(cardPlace(at));
+      card.quaternion.copy(camera.quaternion);
+      const grow = 0.85 + 0.15 * smooth(500, 1000, age);
+      card.scale.set((grow * paper.width) / 1024, (grow * tall) / 1024, 1);
+      card.material.opacity = smooth(500, 900, age);
+      const p = leader.geometry.attributes.position;
+      p.setXYZ(0, at.x, at.y, at.z);
+      const to = portrait() ? card.position.clone().add(V(0, -(card.scale.y * 3.6), 0)) : card.position.clone().add(V(-3.6, 0, 0));
+      p.setXYZ(1, to.x, to.y, to.z);
+      p.needsUpdate = true;
+    }
+    return pulse;
   }
 
   // ---- the camera
 
-  function shoot(shot) {
-    if (!director.on || clock < handsOn) return;
-    const now = director.shot;
-    // A shot is held long enough to be seen; only something that matters more cuts it short.
-    if (!now || clock > now.until || (shot.rank > now.rank && clock > now.from + 1.2)) {
-      director.shot = { ...shot, from: clock, until: clock + shot.length };
-    } else {
-      director.queue = director.queue.filter((q) => q.kind !== shot.kind).concat({ ...shot, at: clock }).slice(-3);
+  // fit gives a view from the given direction that holds every one of the balls, in what the page leaves free.
+  const forward = V(0, 0, 0);
+  const right = V(0, 0, 0);
+  const up = V(0, 0, 0);
+  function fit(balls, dir, margin = 1.1, headroom = 0) {
+    const target = V(0, 0, 0);
+    const lo = V(Infinity, Infinity, Infinity);
+    const hi = V(-Infinity, -Infinity, -Infinity);
+    for (const [p, r] of balls) { lo.min(p.clone().subScalar(r * 0.6)); hi.max(p.clone().addScalar(r * 0.6)); }
+    target.addVectors(lo, hi).multiplyScalar(0.5);
+    const back = dir.clone().normalize();
+    forward.copy(back).negate();
+    right.crossVectors(forward, camera.up).normalize();
+    up.crossVectors(right, forward);
+    const tan = Math.tan((camera.fov * Math.PI) / 360);
+    const freeH = Math.max(0.35, (height - inset.top - inset.bottom - headroom) / height);
+    const freeW = Math.max(0.5, (width - inset.left - inset.right) / width);
+    let distance = 6;
+    const rel = V(0, 0, 0);
+    for (const [p, r] of balls) {
+      rel.subVectors(p, target);
+      const x = Math.abs(rel.dot(right)) + r;
+      const y = Math.abs(rel.dot(up)) + r * 0.75;
+      distance = Math.max(distance, rel.dot(back) + Math.max((x * margin) / (tan * camera.aspect * freeW), (y * margin) / (tan * freeH)));
     }
+    const position = target.clone().addScaledVector(back, distance);
+    // Room above for what is written over the picture.
+    target.addScaledVector(up, (headroom / height) * distance * tan);
+    position.addScaledVector(up, (headroom / height) * distance * tan);
+    return { target, position };
   }
 
-  function framing() {
-    // Pulled back far enough to hold what there is.
-    const busy = [...pods.values()].some((p) => p.machine) ? 1 : 0;
-    const restored = [...nodes.values()].some((n) => n.kind === 'restored');
-    return { target: V(busy * 2, 2, 0), position: V(busy * 3 + Math.sin(clock * 0.06) * (reduced ? 0 : 5), restored ? 17 : 13, restored ? 36 : 31) };
+  const ballOfNode = (n) => [n.at.clone().setY(n.kind === 'virtual' ? 2 : 1.6), n.kind === 'virtual' ? 4.2 : 2.7];
+  const theCrystal = () => [P.clone().setY(4.6), 4.8];
+  function everything() {
+    const balls = [theCrystal()];
+    for (const n of nodes.values()) if (n.kind !== 'virtual' && n.leaving === null) balls.push(ballOfNode(n));
+    for (const e of pods.values()) if (e.machine) balls.push([e.to.clone(), 1.5]);
+    for (const s of services.values()) balls.push([s.object.position.clone().setY(1.6), 2]);
+    return balls;
   }
 
-  function view(shot) {
-    if (!shot) return framing();
-    const drift = V(Math.sin((clock - shot.from) * 0.35) * 1.2, 0, 0);
-    if (shot.kind === 'point') return { target: POINT.clone().setY(4), position: POINT.clone().add(V(7, 7, 18)).add(drift) };
-    if (shot.kind === 'flight') {
-      const at = shot.of.ghost?.position ?? shot.of.at;
-      return { target: at.clone().add(V(0, 1, 0)), position: at.clone().add(V(8, 6, 15)) };
+  const mix = (a, b, t) => ({ target: a.target.lerp(b.target, t), position: a.position.lerp(b.position, t) });
+
+  function view(beat, age) {
+    const sway = reduced ? 0 : 1;
+    switch (beat?.kind) {
+      case 'intro': {
+        const v = fit([theCrystal()], V(0.55 - age * 0.00007 * sway, 0.2, 1), 1.35);
+        return v;
+      }
+      case 'scale': {
+        const waiting = [...pods.values()].filter((e) => e.waiting && e.shown).map((e) => [e.to.clone(), 1]);
+        // Scaling down has no one waiting: what is to be given up is shown instead.
+        const spare = waiting.length ? waiting : [...nodes.values()].filter((n) => n.kind === 'restored').map(ballOfNode);
+        return fit([theCrystal(), ...spare], V(-0.45, 0.34, 1), 1.08);
+      }
+      case 'restore': {
+        const lands = beat.timers.map((t) => nodes.get(t.name)).filter(Boolean).map(ballOfNode);
+        if (!lands.length) break;
+        const first = beat.timers[0];
+        const lastLand = Math.max(...beat.timers.map((t) => t.land));
+        const held = P.clone().setY(3.6);
+        const push = { target: held.clone(), position: held.clone().add(V(3.2, 2.2, 15).lerp(V(1.3, 1, 7.2), smooth(0, first.launch, age))) };
+        const headroom = Math.min(170, height * 0.22);
+        // Seen from the side, the way from the crystal to the ice is an arc; a tall screen looks along it instead.
+        const arc = fit([theCrystal(), ...lands, [P.clone().lerp(lands[0][0], 0.5).setY(7.5), 1.5]], portrait() ? V(0.45, 0.42, 1) : V(1, 0.24, 0.42), 0.86, headroom);
+        const landed = fit(lands, V(0.3 - smooth(lastLand, beat.hold, age) * 0.22 * sway, 0.46, 1), 1.04, headroom);
+        const v = mix(mix(push, arc, smooth(first.launch - 100, first.launch + 1500, age)), landed, smooth(lastLand - 1100, lastLand + 700, age));
+        const since = age - first.land;
+        if (sway && since > 0 && since < 500) v.position.y += Math.sin(since * 0.07) * 0.28 * (1 - since / 500);
+        return v;
+      }
+      case 'pods': {
+        const hosts = nodesOfBeat(beat).map(ballOfNode);
+        if (hosts.length) return fit(hosts, V(-0.45 + age * 0.00003 * sway, 0.46, 1), 1.08);
+        break;
+      }
+      case 'born':
+      case 'machine-running': {
+        const at = podsOf(beat);
+        if (!at.length) break;
+        return fit(at.flatMap((p) => [[p.clone(), 1.5], [p.clone().setY(0.6), 1.2]]), V(-0.3, 0.3, 1), 1.38 - smooth(0, beat.hold, age) * 0.18 * sway);
+      }
+      case 'exec':
+      case 'logs': {
+        const at = podsOf(beat)[0];
+        if (!at) break;
+        const c = cardPlace(at);
+        const sides = portrait() ? [V(-1, 0, 0), V(1, 0, 0)] : [V(-2.6, 0, 0), V(2.6, 0, 0)];
+        const half = (cardPixels(beat.card) * 3.6) / 1024;
+        const ends = [V(0, half, 0), V(0, -half, 0)].map((v) => [c.clone().add(v), 0.6]);
+        return fit([[at.clone(), 1.4], ...ends, ...sides.map((s) => [c.clone().add(s), portrait() ? 1.5 : 2.1])], V(-0.06, 0.12, 1), 1.04);
+      }
+      case 'node-gone': {
+        const balls = (beat.where ?? []).map((p) => [p.clone().setY(1.6), 2.7]);
+        if (balls.length) return fit([...balls, theCrystal()], V(-0.35, 0.5, 1), 1.05);
+        break;
+      }
+      case 'pod-gone': {
+        const at = podsOf(beat);
+        if (at.length) return fit(at.map((p) => [p, 2.6]), V(0.2, 0.5, 1), 1.3);
+        break;
+      }
+      case 'end':
+        return fit(everything(), V(Math.sin(age * 0.00007 * sway) * 0.6, 0.36 + smooth(0, 5000, age) * 0.08, 1), 1.02 + smooth(0, 3500, age) * 0.22);
+      default:
     }
-    if (shot.kind === 'node') return { target: shot.of.at.clone().add(V(0, 1.4, 0)), position: shot.of.at.clone().add(V(5, 6, 11)).add(drift) };
-    if (shot.kind === 'harbor') return { target: HARBOR.clone().add(V(0, 1.4, 1)), position: HARBOR.clone().add(V(-4, 6, 13)).add(drift) };
-    if (shot.kind === 'service' && shot.of) return { target: shot.of.at.clone().add(V(0, 1, 2)), position: shot.of.at.clone().add(V(-7, 9, 17)).add(drift) };
-    if (shot.kind === 'thing') return { target: shot.of.object.position.clone(), position: shot.of.object.position.clone().add(V(-3, 3.5, 9)).add(drift) };
-    return { target: V(0, 2, -2), position: V(-8, 19, 37).add(drift) };
+    return fit(everything(), V(Math.sin(clock * 0.05) * 0.22 * sway, 0.5, 1), 1.08);
   }
 
-  function direct(dt) {
+  function chosenView() {
+    const [kind, ...rest] = chosen.split(':');
+    const key = rest.join(':');
+    if (kind === 'point') return fit([theCrystal()], V(0.45, 0.3, 1), 1.3);
+    if (kind === 'pod' && pods.has(key)) return fit([[pods.get(key).object.position.clone(), 1.8]], V(-0.25, 0.3, 1), 1.9);
+    if (kind === 'node') {
+      const n = nodes.get(key) ?? nodes.get(alias.get(key));
+      if (n) return fit([ballOfNode(n)], V(0.35, 0.45, 1), 1.5);
+    }
+    if (kind === 'service' && services.has(key)) return fit([[services.get(key).object.position.clone().setY(1.5), 2.5]], V(0, 0.35, 1), 1.5);
+    return null;
+  }
+
+  function direct(dt, beat, age, cut) {
     if (clock < handsOn) return;
-    if (director.shot && clock > director.shot.until) {
-      director.queue = director.queue.filter((q) => clock - q.at < 4);
-      const next = director.queue.shift();
-      director.shot = next ? { ...next, from: clock, until: clock + next.length } : null;
-    }
-    const want = view(director.on ? director.shot : null);
-    const wide = Math.max(1, Math.min(2.6, 1.35 / camera.aspect));
-    want.position.sub(want.target).multiplyScalar(wide).add(want.target);
-    const k = reduced ? 1 : 1 - Math.exp(-dt * 1.7);
-    if (director.on || reduced || director.shot) {
-      camera.position.lerp(want.position, k);
-      controls.target.lerp(want.target, k);
-    }
+    const want = (chosen && chosenView()) || (directing ? view(beat, age) : null);
+    if (!want) return;
+    const k = cut || reduced ? 1 : 1 - Math.exp(-dt * (beat?.kind === 'restore' ? 6 : 2.4));
+    camera.position.lerp(want.position, k);
+    controls.target.lerp(want.target, k);
   }
 
   // ---- each frame
 
-  let width = 0;
-  let height = 0;
+  let width = 1;
+  let height = 1;
+  let level = LEVELS[0];
   function resize() {
-    width = canvas.clientWidth;
-    height = canvas.clientHeight;
-    const ratio = Math.min(window.devicePixelRatio, 1.5);
+    width = canvas.clientWidth || 1;
+    height = canvas.clientHeight || 1;
+    const ratio = Math.min(window.devicePixelRatio, level.ratio);
     renderer.setPixelRatio(ratio);
     renderer.setSize(width, height, false);
     composer.setPixelRatio(ratio);
@@ -430,35 +698,56 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
     camera.updateProjectionMatrix();
   }
 
-  let slow = 0;
+  function degrade(next) {
+    if (next === level) return;
+    level = next;
+    bloom.enabled = level.bloom;
+    floor.visible = level.mirror > 0;
+    if (level.mirror) floor.userData.resize(level.mirror);
+    resize();
+  }
+
+  const quality = createQuality();
   // elapsed is the real time since the last frame: the camera and what happens keep to it however slow the frames.
-  function frame(elapsed) {
+  function frame(elapsed, { beat = null, age = 0, tour = false, cut = false } = {}) {
     const dt = Math.min(elapsed, 0.25);
     clock += elapsed;
-    // A machine that cannot keep up does without the mirror and the glow.
-    slow = elapsed > 0.04 ? slow + dt : Math.max(0, slow - dt);
-    if (!keepQuality && slow > 8 && bloom.enabled) { bloom.enabled = false; floor.visible = false; }
+    if (!keepQuality) degrade(quality.step(elapsed, tour));
+    if (cut) for (const fx of [...effects]) { fx.end(); effects.delete(fx); }
     for (const fx of [...effects]) if (fx(dt)) effects.delete(fx);
-    pulse = Math.max(0, pulse - dt * 1.1);
+
+    for (const [key, e] of [...nodes]) {
+      if (e.leaving === null) continue;
+      e.leaving += elapsed;
+      const left = 1 - clamp(e.leaving / 1.1);
+      e.object.scale.setScalar(Math.max(0.001, left));
+      e.object.position.y = e.at.y + (1 - left) * 1.5;
+      if (!left) dropNode(key);
+    }
+
+    const pulse = stage(beat, age);
     crystal.userData.set(pointLit, pulse);
     if (!reduced) {
       sky.userData.tick(clock);
       snow.userData.tick(dt, clock);
       crystal.userData.rings.forEach((r, i) => { r.rotation.z += dt * (i ? -0.12 : 0.2); });
       crystal.userData.held.rotation.y += dt * 0.15;
-      crystal.userData.held.position.y = 3.1 + Math.sin(clock * 0.8) * 0.15;
+      crystal.userData.held.position.y = 2.4 + Math.sin(clock * 0.8) * 0.15;
     }
+    const restoring = beat?.kind === 'restore' ? beat : null;
     for (const e of nodes.values()) {
       if (e.kind === 'virtual') continue;
-      if (!e.flying) e.thaw += (e.target - e.thaw) * (reduced ? 1 : 1 - Math.exp(-dt * 2));
+      const timer = restoring?.timers.find((t) => t.name === e.key);
+      // In the set piece the thaw waits for the landing, and runs as the timer counts.
+      const target = timer ? Math.min(e.target, smooth(timer.land, timer.settle, age) * 0.92 + 0.08) : e.target;
+      e.thaw += (target - e.thaw) * (reduced || cut ? 1 : 1 - Math.exp(-dt * 3));
       e.object.userData.thaw(e.thaw);
     }
     for (const e of pods.values()) {
-      e.object.position.lerp(e.to, reduced ? 1 : 1 - Math.exp(-dt * 2.6));
+      e.object.position.lerp(e.to, reduced || cut ? 1 : 1 - Math.exp(-dt * 2.6));
       if (!reduced) {
-        e.object.position.y += Math.sin(clock * 1.6 + e.born * 7) * dt * 0.12;
-        if (e.object.userData.spin) e.object.userData.spin.rotation.z += dt;
-        if (e.object.userData.spin) e.object.rotation.y += dt * 0.4;
+        e.object.position.y += Math.sin(clock * 1.6 + e.born * 7) * dt * 0.1;
+        e.object.userData.spin?.(dt);
       }
       const flicker = e.pod.phase === 'Pending' && !reduced ? 0.7 + 0.3 * Math.sin(clock * 7) : 1;
       e.object.userData.paint(e.color, e.strength * flicker);
@@ -480,7 +769,7 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
         p.needsUpdate = true;
       }
     }
-    direct(elapsed);
+    direct(elapsed, beat, age, cut);
     controls.update();
     composer.render();
   }
@@ -488,22 +777,34 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
   // ---- for the page
 
   const screen = V(0, 0, 0);
-  function project(at) {
-    screen.copy(at).project(camera);
-    return { x: (screen.x * 0.5 + 0.5) * width, y: (-screen.y * 0.5 + 0.5) * height, seen: screen.z < 1, depth: camera.position.distanceTo(at) };
+  const reach = V(0, 0, 0);
+  // project says where a thing is on the screen: its middle, how large it looks, and where its top is.
+  function project(middle, radius, top) {
+    screen.copy(middle).project(camera);
+    const x = (screen.x * 0.5 + 0.5) * width;
+    const y = (-screen.y * 0.5 + 0.5) * height;
+    const seen = screen.z < 1 && x > 0 && x < width && y > 0 && y < height;
+    reach.copy(middle).addScaledVector(right.setFromMatrixColumn(camera.matrixWorld, 0), radius).project(camera);
+    const r = Math.abs((reach.x * 0.5 + 0.5) * width - x);
+    screen.copy(middle).setY(top).project(camera);
+    return { cx: x, cy: y, r, x: (screen.x * 0.5 + 0.5) * width, y: (-screen.y * 0.5 + 0.5) * height, seen, depth: camera.position.distanceTo(middle) };
   }
 
-  // labels says where names belong on the screen now.
+  // labels says what there is on the screen to be named.
   function labels() {
-    const out = [{ id: 'point', kind: 'point', ...project(POINT.clone().setY(10.4)) }];
+    const out = [{ id: 'point', kind: 'point', ...project(P.clone().setY(4.6), 3.1, 9.4) }];
     for (const e of nodes.values()) {
-      const at = e.kind === 'virtual' ? HARBOR.clone().setY(4.6) : (e.ghost?.position ?? e.at).clone().add(V(0, e.kind === 'server' ? 4.6 : 3.7, 0));
-      out.push({ id: `node:${e.name}`, kind: e.kind, entry: e, ...project(at) });
+      if (e.leaving !== null) continue;
+      const virtual = e.kind === 'virtual';
+      const f = flights.get(e.key);
+      const at = f?.ghost.visible ? f.ghost.position : e.at;
+      const top = virtual ? 4.2 : at.y + make.TOP[e.kind];
+      out.push({ id: `node:${e.name}`, key: e.key, kind: e.kind, entry: e, ...project(at.clone().setY(virtual ? 0.2 : at.y + 1.4), virtual ? 0.5 : 2.2, top) });
     }
     for (const e of pods.values()) {
-      if (e.machine && e.object.visible) out.push({ id: `pod:${e.pod.uid}`, kind: 'machine', entry: e, ...project(e.object.position.clone().add(V(0, -1.05, 0))) });
+      if (e.machine && e.object.visible) out.push({ id: `pod:${e.pod.uid}`, key: podKey(e.pod), kind: 'machine', entry: e, ...project(e.object.position.clone(), 1, e.object.position.y + 1.45) });
     }
-    for (const [id, e] of services) out.push({ id: `service:${id}`, kind: 'service', entry: e, ...project(e.object.position.clone().setY(3.5)) });
+    for (const [id, e] of services) out.push({ id: `service:${id}`, kind: 'service', entry: e, ...project(e.object.position.clone().setY(1.4), 1.2, 3.2) });
     return out;
   }
 
@@ -522,48 +823,37 @@ export function createWorld(canvas, { reduced, keepQuality, onPick }) {
     }
   });
 
-  function focus(id) {
-    selected = id;
-    const [kind, ...rest] = (id ?? '').split(':');
-    const key = rest.join(':');
-    handsOn = 0;
-    director.queue = [];
-    const hold = { from: clock, until: clock + 1e9, rank: 9 };
-    if (kind === 'point') director.shot = { kind: 'point', ...hold };
-    else if (kind === 'pod' && pods.has(key)) director.shot = { kind: 'thing', of: pods.get(key), ...hold };
-    else if (kind === 'node' && nodes.has(key)) director.shot = nodes.get(key).kind === 'virtual' ? { kind: 'harbor', ...hold } : { kind: 'node', of: nodes.get(key), ...hold };
-    else director.shot = null;
-    if (!director.on && director.shot) {
-      const want = view(director.shot);
-      camera.position.copy(want.position);
-      controls.target.copy(want.target);
-      director.shot = null;
-    }
-  }
-
   function reset() {
-    for (const name of [...nodes.keys()]) drop(name);
-    for (const e of pods.values()) scene.remove(e.object);
-    pods.clear();
+    staged = null;
+    for (const key of [...flights.keys()]) dropFlight(key);
+    for (const key of [...nodes.keys()]) dropNode(key);
+    for (const uid of [...pods.keys()]) dropPod(uid);
     for (const id of [...services.keys()]) removeService(id);
-    for (let i = 0; i < 3000 && effects.size; i++) for (const fx of [...effects]) if (fx(0.5)) effects.delete(fx);
-    director.shot = null;
-    director.queue = [];
-    pulse = 0;
+    for (const fx of [...effects]) { fx.end(); effects.delete(fx); }
+    alias.clear();
+    lastSeen.clear();
+    for (const p of Object.values(places)) p.clear();
+    card.visible = leader.visible = birth.visible = false;
   }
 
   resize();
   return {
-    sync, happen, frame, labels, focus, reset, resize,
-    // shot asks for a view by name, as the tour does when it begins and ends.
-    shot(kind, length) {
+    sync, happen, frame, labels, reset, resize,
+    focus(id) {
+      chosen = id;
       handsOn = 0;
-      director.queue = [];
-      director.shot = director.on ? { kind, from: clock, until: clock + length, rank: 2 } : null;
+      // With the camera not directing itself, a choice still turns it there, once.
+      if (!directing && id) {
+        const want = chosenView();
+        if (want) { camera.position.copy(want.position); controls.target.copy(want.target); }
+        chosen = null;
+      }
     },
+    // release gives the camera back to the film after the viewer has moved it.
+    release() { handsOn = 0; chosen = null; },
     setInset(next) { inset = next; resize(); },
-    setDirector(on) { director.on = on; handsOn = 0; if (!on) director.shot = null; },
-    get director() { return director.on; },
-    get selected() { return selected; },
+    setDirector(on) { directing = on; handsOn = 0; },
+    info: () => ({ ...renderer.info.memory, level: LEVELS.indexOf(level) }),
+    get director() { return directing; },
   };
 }

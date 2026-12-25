@@ -43,7 +43,7 @@ export function apply(model, message) {
     for (const [key, type] of [['created'], ['launched', 'launched'], ['registered', 'registered'], ['initialized'], ['ready', 'node-ready']]) {
       if (c.marks[key] && !row[key]) {
         row[key] = c.marks[key];
-        if (type) say({ type, name: c.name, seconds: seconds(row.created, row[key]) });
+        if (type) say({ type, name: c.name, seconds: seconds(row.created, row[key]), approx: rough(row.created, row[key]) });
       }
     }
     if (c.deleting && !row.gone) {
@@ -70,7 +70,7 @@ export function apply(model, message) {
     if (!was && newsworthy(p)) say({ type: 'pod', name: podKey(p), machine: p.machine });
     if (p.marks.running && !told.running) {
       told.running = true;
-      if (newsworthy(p)) say({ type: 'pod-running', name: podKey(p), machine: p.machine, node: p.node, seconds: seconds(p.marks.created, p.marks.running) });
+      if (newsworthy(p)) say({ type: 'pod-running', name: podKey(p), machine: p.machine, node: p.node, seconds: seconds(p.marks.created, p.marks.running), approx: rough(p.marks.created, p.marks.running) });
     }
     if (p.deleting && !told.gone) {
       told.gone = true;
@@ -119,23 +119,27 @@ export function phases(row) {
 }
 
 const s = (n) => (n === null || n === undefined ? '' : `${n.toFixed(1)} s`);
+// A time taken from the API's own marks is only good to the second.
+const rough = (...marks) => marks.some((m) => m?.src === 'api');
+// A time that is not known is left unsaid.
+const after = (h, what) => (h.seconds === null || h.seconds === undefined ? '' : `, ${h.approx ? '≈ ' : ''}${s(h.seconds)} after ${what}`);
 const short = (name) => name.replace(/^[^/]*\//, '');
 
 export function describe(h) {
   switch (h.type) {
     case 'scale': return h.to > h.from ? `Demo scaled to ${h.to}. Pods are waiting for room.` : `Demo scaled to ${h.to}. Capacity is no longer needed.`;
     case 'restore': return `Karpenter claims ${h.name}: a node is restored from the point, not booted.`;
-    case 'launched': return `${h.name}: virtax made the machine, ${s(h.seconds)} after the claim.`;
-    case 'registered': return `${h.name} joined the cluster, ${s(h.seconds)} after the claim.`;
-    case 'node-ready': return `${h.name} is Ready, ${s(h.seconds)} after the claim.`;
+    case 'launched': return `${h.name}: virtax made the machine${after(h, 'the claim')}.`;
+    case 'registered': return `${h.name} joined the cluster${after(h, 'the claim')}.`;
+    case 'node-ready': return `${h.name} is Ready${after(h, 'the claim')}.`;
     case 'node-gone': return `${h.name} is empty. Its machine is removed.`;
     case 'pod': return h.machine ? `${short(h.name)} asks to be a virtax machine of its own.` : `${short(h.name)} is waiting for a node.`;
-    case 'pod-running': return `${short(h.name)} is Running, ${s(h.seconds)} after it was created.`;
+    case 'pod-running': return `${short(h.name)} is Running${after(h, 'it was created')}.`;
     case 'pod-gone': return `${short(h.name)} is deleted.`;
     case 'gateway': return `${short(h.name)} has a public address: ${h.address}.`;
     case 'point-ready': return `The point ${h.point} is ready to restore from.`;
     case 'point-lost': return `The point ${h.point} is not usable now.`;
-    case 'action': return h.kind === 'exec' ? `exec in ${short(h.pod)}: ${h.command}` : h.kind === 'logs' ? `Reading the logs of ${short(h.pod)}.` : '';
+    case 'action': return h.kind === 'exec' ? `A command is run inside ${short(h.pod)}.` : h.kind === 'logs' ? `Reading the logs of ${short(h.pod)}.` : '';
     default: return '';
   }
 }

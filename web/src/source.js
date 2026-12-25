@@ -26,12 +26,26 @@ export function splitEvents(buffer, onEvent) {
   return rest;
 }
 
-export function live(token, onMessage, onStatus) {
+// The server says something at least every 15 s: a stream quiet for much longer is dead, whatever the socket says.
+const QUIET = 40_000;
+
+export function live(token, onMessage, onStatus, env = {}) {
+  const get = env.fetch ?? ((...a) => fetch(...a));
+  const later = env.setTimeout ?? ((...a) => setTimeout(...a));
+  const never = env.clearTimeout ?? ((t) => clearTimeout(t));
   let wait = 500;
   async function connect() {
+    const gone = new AbortController();
+    let watchdog = later(() => gone.abort(), QUIET);
+    const heard = () => { never(watchdog); watchdog = later(() => gone.abort(), QUIET); };
     try {
-      const res = await fetch('api/stream', { headers: { 'X-VX-Token': token } });
-      if (res.status === 401) return onStatus('token');
+      const res = await get('api/stream', { headers: { 'X-VX-Token': token }, signal: gone.signal });
+      if (res.status === 401 || res.status === 403) {
+        never(watchdog);
+        const why = (await res.json?.().catch(() => ({})))?.error;
+        // Asking again would be refused again: say so and stop.
+        return onStatus(res.status === 401 ? 'token' : 'refused', why ?? res.statusText);
+      }
       if (!res.ok) throw new Error(res.statusText);
       onStatus('open');
       wait = 500;
@@ -40,17 +54,19 @@ export function live(token, onMessage, onStatus) {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
+        heard();
         buffer = splitEvents(buffer + value, onMessage);
       }
     } catch { /* told below, and tried again */ }
+    never(watchdog);
     onStatus('lost');
-    setTimeout(connect, wait);
+    later(connect, wait);
     wait = Math.min(wait * 2, 8000);
   }
   connect();
 
   return async function call(path, body) {
-    const res = await fetch(path, {
+    const res = await get(path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { 'X-VX-Token': token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),

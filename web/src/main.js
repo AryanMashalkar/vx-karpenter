@@ -1,8 +1,10 @@
 // The page: one model, fed by a running console or by a recording, drawn as a world and as plain panels.
 import './styles.css';
 import { $ } from './dom.js';
-import { createModel, apply, describe } from './reducer.js';
-import { parseRecording, schedule, indexAt } from './replay.js';
+import { createModel, apply, podKey } from './reducer.js';
+import { parseRecording, indexAt } from './replay.js';
+import { compose, beatAt, beatsFor, restore, createQueue, recorded } from './film.js';
+import { createScaler, createArm } from './controls.js';
 import { takeToken, live } from './source.js';
 import { createWorld } from './world.js';
 import * as hud from './hud.js';
@@ -10,6 +12,7 @@ import * as hud from './hud.js';
 const params = new URLSearchParams(location.search);
 const replay = params.has('replay') || Boolean(window.__VX_RECORDING__);
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const phone = window.matchMedia('(max-width: 900px), (max-height: 500px)');
 let model = createModel();
 let selected = null;
 let call = null;
@@ -17,6 +20,10 @@ let sample = false;
 let world = null;
 let player = null;
 let dirty = true;
+let cut = true;
+let dismissed = false; // the end card was put away
+const queue = createQueue();
+const shown = new Map(); // in a replay, what the panel says about a pod that was asked of it
 
 function toast(text) {
   const el = $('#toast');
@@ -26,9 +33,15 @@ function toast(text) {
   if (text) toast.timer = setTimeout(() => { el.hidden = true; }, 6000);
 }
 
+const inCine = () => document.body.classList.contains('cine');
+
 function choose(id) {
   selected = id;
-  world?.focus(id);
+  arm.clear();
+  shown.clear();
+  sheet(false);
+  if (id) world?.focus(id);
+  else world?.release();
   dirty = true;
 }
 
@@ -37,66 +50,124 @@ function choose(id) {
 function take(message, animate = true) {
   const happened = apply(model, message);
   model.animate = animate && !reduced && !document.hidden;
-  if (message.event === 'state') world?.sync(model);
-  if (animate) {
-    for (const event of happened) {
-      world?.happen(event);
-      hud.say(describe(event), event.type);
-    }
+  if (message.event === 'state') {
+    world?.sync(model);
+    scaler.seen(model.state.cluster);
   }
+  if (animate) for (const event of happened) world?.happen(event);
+  if (!replay) narrate(happened);
   dirty = true;
 }
 
+// ---- live: the same beats, played as they come
+
+let gathering = [];
+function narrate(happened) {
+  const now = performance.now();
+  for (const e of happened) {
+    if (e.type === 'restore') {
+      // Nodes claimed together share one shot: wait a moment for the others.
+      if (!gathering.length) setTimeout(() => { queue.push([restore(gathering)], performance.now()); gathering = []; }, 1600);
+      gathering.push({ name: e.name });
+    } else if (e.type === 'node-ready') {
+      const row = model.rows.get(e.name);
+      const src = row.ready.src === 'api' || row.created.src === 'api' ? 'api' : 'seen';
+      const waiting = gathering.find((g) => g.name === e.name);
+      const beat = queue.find((b) => b.kind === 'restore' && b.nodes.includes(e.name));
+      if (waiting) Object.assign(waiting, { seconds: e.seconds, src });
+      else if (beat) {
+        const t = beat.timers.find((x) => x.name === e.name);
+        const age = beat.at === undefined ? 0 : now - beat.at;
+        Object.assign(t, { seconds: e.seconds, src, settle: Math.max(t.settle, age + 1200) });
+        beat.hold = Math.max(beat.hold, t.settle + 1500);
+      } else queue.push(beatsFor([e]), now);
+    }
+  }
+  queue.push(beatsFor(happened.filter((e) => !['restore', 'node-ready'].includes(e.type))), now);
+}
+
+function liveBeat(now) {
+  const beat = queue.tick(now);
+  // A restore is not left before its nodes are Ready, for as long as half a minute.
+  if (beat?.kind === 'restore' && beat.timers.some((t) => t.seconds === null) && now - beat.at > beat.hold - 1500 && beat.hold < 30_000) beat.hold += 500;
+  return beat;
+}
+
 function draw() {
-  hud.renderRoster(model, selected, choose);
+  hud.renderRoster(model, selected);
   hud.renderTimeline(model, sample);
-  hud.renderDetail(model, selected, { replay });
+  const pod = chosenPod();
+  hud.renderDetail(model, selected, { replay, shown: pod && shown.get(podKey(pod)), armed: arm.armed(selected) });
   hud.renderTop(model, replay);
 }
 
 // ---- actions
 
 async function act(path, body) {
-  if (!call) return;
+  if (!call) return false;
   try {
     toast('');
     await call(path, body);
+    return true;
   } catch (error) {
     toast(error.message);
+    return false;
   }
 }
+const scaler = createScaler(async (replicas) => { if (!await act('api/scale', { replicas })) scaler.failed(); });
+const arm = createArm(4000);
+const readOnly = 'This is a replay, so it is read-only: nothing is scaled, made or deleted.';
 const scale = (by) => {
+  if (replay) return toast(readOnly);
   const c = model.state?.cluster;
-  const to = c ? Math.min(c.maxReplicas, Math.max(0, c.replicas + by)) : null;
-  if (c && to !== c.replicas) act('api/scale', { replicas: to });
+  if (c) scaler.by(c, by);
 };
+const newMachine = () => (replay ? toast(readOnly) : act('api/machines', {}));
 const chosenPod = () => model.state?.pods.find((p) => `pod:${p.uid}` === selected && p.actions);
-const logs = () => chosenPod() && act(`api/logs?pod=${encodeURIComponent(chosenPod().name)}`);
-function remove() {
-  const button = $('#delete');
-  if (!chosenPod() || button.disabled) return;
-  if (!button.dataset.armed) {
-    button.dataset.armed = '1';
-    button.textContent = 'Press again to delete';
-    return;
+
+// In a replay the panel shows what was recorded of the pod instead of doing anything.
+function answer(pod, ask) {
+  const name = podKey(pod);
+  const held = recorded(player.entries, name);
+  if (ask === 'logs') {
+    shown.set(name, held.logs.length ? `Read-only replay. The logs as they were recorded:\n\n${hud.transcript(held.logs.at(-1))}` : `Read-only replay: this recording holds no logs of ${pod.name}.`);
+  } else if (ask === 'exec') {
+    shown.set(name, `Read-only replay: your command was not run.\n${held.exec.length ? `What was run in ${pod.name} while recording:\n\n${held.exec.map(hud.transcript).join('\n')}` : `No command was run in ${pod.name} while recording.`}`);
+  } else {
+    shown.set(name, `Read-only replay: nothing was deleted.\n${held.deletedAt === null ? `The recording ends with ${pod.name} still there.` : `In the recording ${pod.name} is deleted later on.`}`);
   }
-  button.dataset.armed = '';
-  button.textContent = 'Delete pod';
-  act('api/delete', { pod: chosenPod().name });
+  dirty = true;
+}
+
+function logs() {
+  const pod = chosenPod();
+  if (!pod) return;
+  if (replay) answer(pod, 'logs');
+  else act(`api/logs?pod=${encodeURIComponent(pod.name)}`);
+}
+
+function remove() {
+  const pod = chosenPod();
+  if (!pod) return;
+  if (replay) return answer(pod, 'delete');
+  if (arm.press(selected)) act('api/delete', { pod: pod.name });
+  else setTimeout(() => { dirty = true; }, 4100);
+  dirty = true;
 }
 
 // ---- replay
 
 function seek(t) {
-  const index = indexAt(player.times, t);
+  const index = indexAt(player.film.times, t);
   player.t = t;
   if (index < player.index) {
     model = createModel();
     world?.reset();
-    hud.hush();
     player.index = -1;
   }
   while (player.index < index) take(player.entries[++player.index], false);
+  cut = true;
+  dismissed = false;
   dirty = true;
 }
 
@@ -105,10 +176,11 @@ function load(text) {
   sample = header.sample;
   model = createModel();
   world?.reset();
-  hud.hush();
-  const times = schedule(entries);
-  player = { entries, times, index: -1, t: 0, playing: false, speed: 1, end: times.at(-1) ?? 0 };
+  shown.clear();
+  const film = compose(entries);
+  player = { entries, film, index: -1, t: 0, playing: false, speed: 1, end: film.duration };
   $('#scrub').max = String(player.end);
+  hud.ending(film.beats.at(-1).summary, sample);
   const badge = $('#mode');
   badge.textContent = sample ? 'SAMPLE replay · invented data' : `Replay · recorded ${header.recordedAt?.slice(0, 16).replace('T', ' ') ?? ''} UTC`;
   badge.className = sample ? 'sample' : 'replayed';
@@ -121,6 +193,7 @@ function load(text) {
 function play(on) {
   if (!player) return;
   if (on && player.t >= player.end) seek(0);
+  if (on) { world?.release(); dismissed = false; }
   player.playing = on;
   $('#play').textContent = on ? 'Pause' : 'Play';
   $('#play').setAttribute('aria-pressed', String(on));
@@ -135,12 +208,9 @@ function tour(on) {
     choose(null);
     setDirector(true);
     if (replay) {
-      if (player.t > 1000 && player.t >= player.end) seek(0);
+      if (player.t >= player.end - 1) seek(0);
       play(true);
     }
-    world?.shot('point', 4);
-    const p = model.state?.points[0];
-    if (p) hud.say(`This is a point: one node’s memory and disks, captured once. Nodes are restored from it.`, 'intro');
   }
   layout();
 }
@@ -153,24 +223,40 @@ function setDirector(on) {
 function board(on) {
   document.body.classList.toggle('board', on);
   $('#board').setAttribute('aria-pressed', String(on));
+  sheet(false);
   layout();
 }
 
+// On a narrow screen the list of the cluster is a sheet that comes up from below.
+function sheet(on) {
+  document.body.classList.toggle('sheet', on);
+  $('#sheet').setAttribute('aria-expanded', String(on));
+}
+
+// layout tells the world what the panels cover, and puts the caption above what is docked at the bottom.
 function layout() {
-  if (!world) return;
-  const wide = window.innerWidth > 900;
-  const cine = document.body.classList.contains('cine');
-  world.setInset({
-    left: wide && !cine ? 260 : 0,
-    right: wide && !$('#detail').hidden ? 340 : 0,
-    top: 56,
-    bottom: cine ? 90 : $('#timeline').offsetHeight,
-  });
+  const narrow = phone.matches;
+  const titled = !$('#title').hidden;
+  const bars = inCine() && !narrow ? window.innerHeight * 0.07 : 0;
+  const dock = $('#timeline').offsetHeight + bars + 10;
+  document.documentElement.style.setProperty('--dock', `${Math.round(dock)}px`);
+  if (world) {
+    world.setInset(titled
+      ? { left: narrow ? 0 : window.innerWidth * 0.42, right: 0, top: 0, bottom: narrow ? window.innerHeight * 0.5 : 0 }
+      : {
+        left: !narrow && !inCine() ? 260 : 0,
+        right: !narrow && !$('#detail').hidden ? 340 : 0,
+        top: bars + $('#top').offsetHeight,
+        bottom: dock + (narrow ? 56 : 70),
+      });
+  }
+  hud.measure();
 }
 
 function showTitle(on) {
   $('#title').hidden = !on;
   document.body.classList.toggle('titled', on);
+  layout();
 }
 
 function begin() {
@@ -181,28 +267,34 @@ function begin() {
 // ---- keyboard
 
 function step(by) {
-  const items = [...document.querySelectorAll('#roster [data-id]')];
+  const items = [...document.querySelectorAll('#roster [data-choose]')];
   if (!items.length) return;
-  let i = items.findIndex((e) => e.dataset.id === selected);
+  let i = items.findIndex((e) => e.dataset.choose === selected);
   i = i < 0 ? (by > 0 ? 0 : items.length - 1) : (i + by + items.length) % items.length;
-  choose(items[i].dataset.id);
+  choose(items[i].dataset.choose);
   draw();
-  const next = [...document.querySelectorAll('#roster [data-id]')].find((e) => e.dataset.id === selected);
-  next?.focus();
+  items[i].focus();
 }
 
 const keys = {
   ArrowDown: () => step(1), ArrowUp: () => step(-1),
-  Escape: () => { if (!$('#help').hidden) $('#help').hidden = true; else if (!$('#title').hidden) begin(); else if (selected) choose(null); else if (document.body.classList.contains('cine')) tour(false); },
+  Escape: () => {
+    if (!$('#help').hidden) $('#help').hidden = true;
+    else if (!$('#title').hidden) begin();
+    else if (document.body.classList.contains('sheet')) sheet(false);
+    else if (selected) choose(null);
+    else if (inCine()) tour(false);
+  },
   '+': () => scale(1), '=': () => scale(1), '-': () => scale(-1),
-  m: () => act('api/machines', {}), l: logs, x: remove,
+  m: newMachine, l: logs, x: remove,
   e: () => { if (chosenPod()) $('#command').focus(); },
   v: () => board(!document.body.classList.contains('board')),
   c: () => setDirector(!world?.director),
-  t: () => { showTitle(false); tour(!document.body.classList.contains('cine')); },
+  t: () => { showTitle(false); tour(!inCine()); },
   ' ': () => replay && play(!player.playing),
   '?': () => { $('#help').hidden = !$('#help').hidden; },
 };
+const once = new Set([scale, newMachine, logs, remove]);
 
 addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -210,18 +302,24 @@ addEventListener('keydown', (e) => {
   // Space and the arrows keep their own meaning on a control that has one.
   if (e.key === ' ' && e.target.matches('button, input')) return;
   if (e.target.matches('input[type=range]') && e.key.startsWith('Arrow')) return;
-  const run = keys[e.key] ?? keys[e.key.toLowerCase()];
-  if (run) { e.preventDefault(); run(); }
+  const key = keys[e.key] ? e.key : e.key.toLowerCase();
+  const run = keys[key];
+  if (!run) return;
+  e.preventDefault();
+  // A key held down is one press where a press does something to the cluster.
+  if (e.repeat && ('+=-mlx '.includes(key) || once.has(run))) return;
+  run();
 });
 
 // ---- start
 
 $('#up').addEventListener('click', () => scale(1));
 $('#down').addEventListener('click', () => scale(-1));
-$('#machine').addEventListener('click', () => act('api/machines', {}));
+$('#machine').addEventListener('click', newMachine);
 $('#tour').addEventListener('click', () => keys.t());
 $('#board').addEventListener('click', () => keys.v());
 $('#director').addEventListener('click', () => keys.c());
+$('#sheet').addEventListener('click', () => sheet(!document.body.classList.contains('sheet')));
 $('#help-button').addEventListener('click', () => keys['?']());
 $('#close-help').addEventListener('click', () => keys['?']());
 $('#close').addEventListener('click', () => choose(null));
@@ -230,10 +328,21 @@ $('#delete').addEventListener('click', remove);
 $('#exec').addEventListener('submit', (e) => {
   e.preventDefault();
   const command = $('#command').value.trim();
-  if (command && chosenPod()) act('api/exec', { pod: chosenPod().name, command });
+  const pod = chosenPod();
+  if (!command || !pod) return;
+  if (replay) answer(pod, 'exec');
+  else act('api/exec', { pod: pod.name, command });
 });
-$('#restores').addEventListener('choose', (e) => choose(e.detail));
+for (const list of ['#roster', '#restores']) {
+  $(list).addEventListener('click', (e) => {
+    const item = e.target.closest('[data-choose]');
+    if (item) choose(item.dataset.choose);
+    draw();
+  });
+}
 $('#begin').addEventListener('click', begin);
+$('#again').addEventListener('click', () => { seek(0); tour(true); });
+$('#explore').addEventListener('click', () => { dismissed = true; tour(false); });
 
 try {
   world = createWorld($('#world'), { reduced, keepQuality: params.has('hq'), onPick: choose });
@@ -248,7 +357,7 @@ if (replay) {
   document.body.classList.add('replaying');
   $('#player').hidden = false;
   $('#play').addEventListener('click', () => play(!player.playing));
-  $('#scrub').addEventListener('input', (e) => { play(false); seek(Number(e.target.value)); });
+  $('#scrub').addEventListener('input', (e) => { play(false); world?.release(); seek(Number(e.target.value)); });
   $('#speed').addEventListener('click', (e) => {
     player.speed = player.speed >= 4 ? 1 : player.speed * 2;
     e.target.textContent = `${player.speed}×`;
@@ -265,10 +374,11 @@ if (replay) {
 } else {
   const badge = $('#mode');
   const token = takeToken();
-  const status = (s) => {
-    badge.textContent = { open: 'Live', lost: 'Reconnecting…', token: 'No access' }[s];
+  const status = (s, why) => {
+    badge.textContent = { open: 'Live', lost: 'Reconnecting…', token: 'No access', refused: 'Refused' }[s];
     badge.className = s;
     if (s === 'token') toast('Open the address vx-console printed: it carries this run’s token.');
+    if (s === 'refused') toast(`The console refused this page: ${why}.`);
   };
   badge.textContent = 'Connecting…';
   call = live(token, (message) => take(message), status);
@@ -277,35 +387,53 @@ if (replay) {
 addEventListener('resize', layout);
 let last = performance.now();
 let detailShown = false;
+let playing = null;
 function loop(now) {
   // The replay keeps real time however slowly the frames come; the world's motion takes smaller steps.
   const elapsed = Math.min(1, Math.max(0, (now - last) / 1000));
   last = now;
   if (player?.playing) {
     const t = Math.min(player.end, player.t + elapsed * 1000 * player.speed);
-    const index = indexAt(player.times, t);
+    const index = indexAt(player.film.times, t);
     player.t = t;
     while (player.index < index) take(player.entries[++player.index]);
-    if (t >= player.end) {
-      play(false);
-      world?.shot('wide', 1e9);
-    }
+    if (t >= player.end) play(false);
   }
   if (player) {
     $('#scrub').value = String(player.t);
     $('#clock').textContent = `${(player.t / 1000).toFixed(0)} / ${(player.end / 1000).toFixed(0)} s`;
   }
+  const titled = !$('#title').hidden;
+  const beat = player ? beatAt(player.film.beats, player.t) : liveBeat(now);
+  const age = beat ? (player ? player.t - beat.at : now - beat.at) : 0;
+  let moved = false;
   if (dirty) {
     dirty = false;
     draw();
+    moved = true;
     if (detailShown !== !$('#detail').hidden) { detailShown = !$('#detail').hidden; layout(); }
   }
-  hud.captions(now);
+  moved = hud.caption(titled ? '' : beat?.caption ?? '') || moved;
+  moved = hud.timers(titled ? null : beat, age, sample) || moved;
+  const end = beat?.kind === 'end' && !titled && !dismissed && age > 1500;
+  if ($('#ending').hidden === end) {
+    $('#ending').hidden = !end;
+    document.body.classList.toggle('ended', end);
+    moved = true;
+  }
+  if (beat !== playing) { playing = beat; moved = true; }
+  if (moved) hud.measure();
   if (world && !document.body.classList.contains('board')) {
-    world.frame(elapsed);
-    hud.renderLabels(world.labels(), model, selected, choose, sample);
+    world.frame(elapsed, { beat, age, tour: inCine(), cut });
+    cut = false;
+    // In the tour only what the beat is about is named; over a card, a timer or the end, nothing is.
+    let only = null;
+    if (inCine()) only = new Set(!beat || ['restore', 'exec', 'logs', 'end'].includes(beat.kind) ? [] : beat.kind === 'intro' ? ['point'] : [...beat.pods, ...(['born', 'machine-running'].includes(beat.kind) ? [] : beat.nodes)]);
+    hud.renderLabels(world.labels(), { model, selected, choose, sample, only });
   }
   requestAnimationFrame(loop);
 }
+// For looking at it from outside: what is held, and which beat is on screen.
+window.__vx = { info: () => world?.info(), beats: () => player?.film.beats, seek: (t) => { play(false); world?.release(); seek(t); }, play };
 layout();
 requestAnimationFrame(loop);

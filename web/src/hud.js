@@ -2,10 +2,12 @@
 // chosen, the restore timeline, captions and the names floating over things.
 import { $, h, replace } from './dom.js';
 import { phases, podKey } from './reducer.js';
+import { short, timerValue } from './film.js';
 
 const STEP = { launch: 'machine made', register: 'joined', ready: 'ready', pod: 'first pod' };
 const sec = (n) => (n === null || n === undefined ? '–' : `${n.toFixed(1)} s`);
 const between = (marks, a, b) => (marks[a] && marks[b] ? (marks[b].at - marks[a].at) / 1000 : null);
+const about = (marks, a, b) => (marks[a]?.src === 'api' || marks[b]?.src === 'api' ? '≈ ' : '');
 const nodeState = (node, claim) => (claim?.deleting || node?.deleting ? 'removing' : node?.ready ? 'ready' : node ? 'joining' : claim?.marks.launched ? 'restored, joining' : 'restoring');
 const tone = (p) => (p.deleting || p.phase === 'Failed' ? 'bad' : p.phase === 'Running' ? (p.machine ? 'machine' : 'warm') : p.phase === 'Succeeded' ? 'quiet' : 'ice');
 
@@ -17,20 +19,20 @@ export function nodesOf(state) {
   return out.sort((a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name));
 }
 
-export function renderRoster(model, selected, choose) {
+export function renderRoster(model, selected) {
   const state = model.state;
   if (!state) return;
-  const item = (id, label, note, cls = '') => h('button', { class: `item ${cls}`, 'data-id': id, 'aria-pressed': String(selected === id), onclick: () => choose(id) },
+  const item = (id, label, note, cls = '') => h('button', { class: `item ${cls}`, 'data-id': id, 'data-choose': id, 'aria-pressed': String(selected === id), title: label },
     h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', { class: 'name' }, label), note && h('span', { class: 'note' }, note));
   const podItem = (p) => item(`pod:${p.uid}`, p.name, p.deleting ? 'deleting' : p.reason || (p.phase === 'Running' && !p.ready ? 'not ready' : p.phase.toLowerCase()), `pod ${tone(p)}`);
-  const group = (title, ...children) => h('section', {}, h('h2', {}, title), ...children);
+  const group = (title, ...children) => h('section', { 'data-id': `group:${title}` }, h('h2', {}, title), ...children);
 
   const nodes = nodesOf(state).map((n) => {
     const here = state.pods.filter((p) => p.node === n.name);
     const mine = here.filter((p) => p.actions);
     const others = here.length - mine.length;
     const title = n.kind === 'virtual' ? `${n.name} · each pod a machine` : n.name;
-    return h('div', { class: `nodecard ${n.kind}` },
+    return h('div', { class: `nodecard ${n.kind}`, 'data-id': `card:${n.name}` },
       item(`node:${n.name}`, title, n.kind === 'virtual' ? '' : nodeState(n.node, n.claim), `node ${n.claim?.deleting ? 'bad' : n.node?.ready ? (n.kind === 'restored' ? 'warm' : 'quiet') : 'ice'}`),
       mine.map(podItem),
       others > 0 && h('p', { class: 'others' }, `and ${others} system pod${others > 1 ? 's' : ''}`));
@@ -55,14 +57,16 @@ export function renderTimeline(model, sample) {
     rows.map((r) => {
       const steps = phases(r);
       const total = steps.filter((p) => p.key !== 'pod').reduce((end, p) => Math.max(end, p.start + p.seconds), 0);
-      return h('div', { class: `row${r.gone ? ' gone' : ''}` },
-        h('button', { class: 'row-name', 'data-id': `row:${r.name}`, onclick: () => $('#restores').dispatchEvent(new CustomEvent('choose', { detail: `node:${r.node || r.name}` })) }, r.name),
+      return h('div', { class: `row${r.gone ? ' gone' : ''}`, 'data-id': `restore:${r.name}` },
+        h('button', { class: 'row-name', 'data-id': `row:${r.name}`, 'data-choose': `node:${r.node || r.name}`, title: r.name }, r.name),
         h('div', { class: 'bar', role: 'img', 'aria-label': steps.map((p) => `${STEP[p.key]} after ${sec(p.start + p.seconds)}`).join(', ') || 'starting' },
-          steps.map((p) => h('span', { class: `seg ${p.key}`, style: `left:${(p.start / longest) * 100}%;width:${(p.seconds / longest) * 100}%`, title: `${STEP[p.key]}: ${sec(p.seconds)}` }))),
+          steps.map((p) => h('span', { class: `seg ${p.key}`, 'data-id': p.key, style: `left:${(p.start / longest) * 100}%;width:${(p.seconds / longest) * 100}%`, title: `${STEP[p.key]}: ${sec(p.seconds)}` }))),
         h('span', { class: 'total' }, r.ready ? `Ready ${r.ready.src === 'api' ? '≈ ' : ''}${sec(total)}` : r.gone ? 'removed' : 'restoring'),
         h('span', { class: 'total pod-total' }, r.pod ? `pod ${sec((r.pod.at - r.created.at) / 1000)}` : ''));
     }));
-  $('#timing-note').textContent = sample ? 'SAMPLE: these times are made up, not measured.' : 'Seconds from the NodeClaim’s creation, as seen by reading the cluster twice a second. ≈: the API’s times, to the second.';
+  const every = model.state?.cluster.pollMs;
+  $('#timing-note').textContent = sample ? 'SAMPLE: these times are made up, not measured.'
+    : `Seconds from the NodeClaim’s creation, as seen by reading the cluster${every ? ` every ${(every / 1000).toLocaleString('en')} s` : ''}. ≈: the API’s times, to the second.`;
 }
 
 function facts(pairs) {
@@ -72,11 +76,11 @@ function facts(pairs) {
 function eventsFor(state, object) {
   const list = state.events.filter((e) => e.object === object).slice(-6).reverse();
   return list.length > 0 && h('div', {}, h('h3', {}, 'Events'), h('ul', { class: 'events' },
-    list.map((e) => h('li', { class: e.type === 'Warning' ? 'warn' : '' }, h('b', {}, e.reason), ` ${e.message}`))));
+    list.map((e) => h('li', { class: e.type === 'Warning' ? 'warn' : '', 'data-id': `event:${e.id}` }, h('b', {}, e.reason), ` ${e.message}`))));
 }
 
 // renderDetail draws what is known of the chosen thing. The command box is kept from one state to the next.
-export function renderDetail(model, selected, actions) {
+export function renderDetail(model, selected, { replay, shown, armed }) {
   const panel = $('#detail');
   const state = model.state;
   const [kind, ...rest] = (selected ?? '').split(':');
@@ -106,7 +110,7 @@ export function renderDetail(model, selected, actions) {
       title = pod.name;
       body = [facts([['namespace', pod.ns], ['phase', pod.deleting ? 'deleting' : pod.phase], ['reason', pod.reason], ['runs as', pod.machine ? 'its own virtax machine' : 'a container on a node'],
         ['node', pod.node || 'none yet'], ['address', pod.ip], ['image', pod.image], ['restarts', pod.restarts],
-        ['created → Running', pod.marks.running && sec(between(pod.marks, 'created', 'running'))]]),
+        ['created → Running', pod.marks.running && about(pod.marks, 'created', 'running') + sec(between(pod.marks, 'created', 'running'))]]),
       eventsFor(state, `Pod/${pod.name}`)];
     }
   } else if (state && kind === 'service') {
@@ -129,104 +133,164 @@ export function renderDetail(model, selected, actions) {
   if (box.dataset.pod !== name) {
     box.dataset.pod = name;
     $('#command').value = '';
-    $('#delete').dataset.armed = '';
-    $('#delete').textContent = 'Delete pod';
   }
-  for (const el of box.querySelectorAll('button, input')) el.disabled = actions.replay;
-  $('#replay-note').hidden = !actions.replay;
+  $('#delete').textContent = armed ? 'Press again to delete' : 'Delete pod';
+  $('#replay-note').hidden = !replay;
   const output = model.actions.filter((a) => a.pod === name && (a.kind === 'exec' || a.kind === 'logs')).slice(-4);
   const out = $('#output');
-  const text = output.map((a) => (a.kind === 'exec' ? `$ ${a.command}\n${a.output}${a.code ? `(exit ${a.code})\n` : ''}` : `── logs ──\n${a.output}`)).join('\n');
+  const text = shown ?? output.map(transcript).join('\n');
   if (out.textContent !== text) {
     out.textContent = text;
+    out.hidden = !text;
     out.scrollTop = out.scrollHeight;
+    // What was just asked for is brought into sight.
+    if (text) out.scrollIntoView({ block: 'nearest' });
   }
   out.hidden = !text;
 }
+
+export const transcript = (a) => (a.kind === 'exec' ? `$ ${a.command}\n${a.output}${a.code ? `(exit ${a.code})\n` : ''}` : `── logs ──\n${a.output}`);
 
 export function renderTop(model, replay) {
   const state = model.state;
   if (!state) return;
   const { replicas, maxReplicas } = state.cluster;
   $('#replicas').textContent = String(replicas);
-  $('#down').disabled = replay || replicas <= 0;
-  $('#up').disabled = replay || replicas >= maxReplicas;
-  $('#machine').disabled = replay;
+  // In a replay they stay pressable, to say that nothing can be done there.
+  $('#down').disabled = !replay && replicas <= 0;
+  $('#up').disabled = !replay && replicas >= maxReplicas;
   $('#problems').textContent = state.errors?.join(' · ') ?? '';
 }
 
-// The names over things. An element is kept for each, and one that would cover another more important is hidden.
+// The names over things. An element is kept for each. A name is put where it covers neither another name, a panel nor
+// a thing; in the tour there are at most two, of what the beat is about.
 const tags = new Map();
-export function renderLabels(labels, model, selected, choose, sample) {
+const RANK = { point: 1, restored: 2, virtual: 3, machine: 4, service: 5, server: 6 };
+let panels = [];
+// measure reads where the panels are: after the layout changes, not for every name on every frame.
+export function measure() {
+  panels = ['#top .controls', '#mode', 'h1', '#roster', '#detail', '#timeline', '#caption.shown', '#timers:not([hidden])', '#ending:not([hidden])']
+    .map((q) => $(q)?.getBoundingClientRect()).filter((r) => r && r.width && r.height)
+    .map((r) => ({ x: r.left, y: r.top, w: r.width, h: r.height }));
+}
+
+const overlap = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+const onDisc = (box, d) => Math.hypot(Math.max(box.x - d.cx, 0, d.cx - box.x - box.w), Math.max(box.y - d.cy, 0, d.cy - box.y - box.h)) < d.r * 0.8;
+
+function words(l, model, sample) {
+  if (l.kind === 'point') return ['the point', model.state?.points[0]?.point ?? '', ''];
+  if (l.kind === 'service') { const s = l.entry.service; return [s.name, s.ingress?.[0] ?? `sends to ${s.pods.length}`, '']; }
+  if (l.kind === 'machine') {
+    const p = l.entry.pod;
+    const ran = between(p.marks, 'created', 'running');
+    return [p.name, p.phase === 'Running' ? `its own machine${ran !== null ? ` · ${about(p.marks, 'created', 'running')}${sec(ran)}${sample ? ' (sample)' : ''}` : ''}` : p.reason || p.phase, ''];
+  }
+  const e = l.entry;
+  if (l.kind === 'virtual') return ['virtax', 'pods as machines', ''];
+  if (l.kind === 'server') return [e.name, 'server', ''];
+  const m = e.claim?.marks ?? {};
+  const more = e.pods > 6 ? ` · ${e.pods} pods` : '';
+  if (e.deleting) return [e.name, `removing${more}`, ''];
+  if (e.node?.ready) return [e.name, `${m.ready ? `Ready in ${about(m, 'created', 'ready')}${sec(between(m, 'created', 'ready'))}${sample ? ' (sample)' : ''}` : 'Ready'}${more}`, ' done'];
+  return [e.name, m.registered ? 'joined, getting ready' : m.launched ? 'machine made, joining' : 'restoring from the point', ''];
+}
+
+export function renderLabels(labels, { model, selected, choose, sample, only }) {
   const layer = $('#labels');
   const seen = new Set();
   const placed = [];
-  const rank = (l) => (l.id === selected ? 0 : { point: 1, restored: 2, virtual: 3, machine: 5, service: 4, server: 6 }[l.kind]);
-  for (const l of [...labels].sort((a, b) => rank(a) - rank(b))) {
+  const rank = (l) => (l.id === selected ? 0 : RANK[l.kind]);
+  const wanted = only ? labels.filter((l) => l.id === selected || only.has(l.key ?? l.id)) : labels;
+  const most = only ? 2 : Infinity;
+  for (const l of [...wanted].sort((a, b) => rank(a) - rank(b) || a.depth - b.depth)) {
     let el = tags.get(l.id);
     if (!el) {
-      el = h('button', { class: 'tag', tabindex: '-1', onclick: () => choose(l.id.startsWith('pod:') || l.id !== 'point' ? l.id : 'point') }, h('b'), h('span'));
+      el = h('button', { class: 'tag', tabindex: '-1', onclick: () => choose(l.id) }, h('b'), h('span'));
       tags.set(l.id, el);
       layer.append(el);
     }
     seen.add(l.id);
-    let head = '';
-    let sub = '';
-    let cls = l.kind;
-    if (l.kind === 'point') { head = 'the point'; sub = model.state?.points[0]?.point ?? ''; }
-    else if (l.kind === 'service') { const s = l.entry.service; head = s.name; sub = s.ingress?.[0] ?? `sends to ${s.pods.length}`; }
-    else if (l.kind === 'machine') { const p = l.entry.pod; head = p.name; sub = p.phase === 'Running' ? `its own machine${p.marks.running ? ` · ${sec(between(p.marks, 'created', 'running'))}` : ''}` : p.reason || p.phase; }
-    else {
-      const e = l.entry;
-      head = l.kind === 'virtual' ? 'virtax' : e.name;
-      if (l.kind === 'virtual') sub = 'pods as machines';
-      else if (l.kind === 'server') sub = 'server';
-      else {
-        const m = e.claim?.marks ?? {};
-        if (e.deleting) sub = 'removing';
-        else if (e.node?.ready) { sub = m.ready ? `Ready in ${sec(between(m, 'created', 'ready'))}${sample ? ' (sample)' : ''}` : 'Ready'; cls += ' done'; }
-        else sub = m.registered ? 'joined, getting ready' : m.launched ? 'machine made, joining' : 'restoring from the point';
-        if (e.pods > 9) sub += ` · ${e.pods} pods`;
+    const [head, sub, extra] = words(l, model, sample);
+    const text = `${head}\n${sub}`;
+    el.className = `tag ${l.kind}${extra}${l.id === selected ? ' chosen' : ''}`;
+    if (el.dataset.text !== text) {
+      el.dataset.text = text;
+      el.children[0].textContent = head.length > 30 ? short(head) : head;
+      el.children[1].textContent = sub;
+      el.size = null;
+    }
+    el.size ??= [el.offsetWidth, el.offsetHeight];
+    const [w, ht] = el.size;
+    let at = null;
+    if (l.seen && placed.length < most) {
+      const spots = [[l.x, l.y - ht / 2 - 6], [l.x, l.y - ht * 1.6 - 6], [l.cx + l.r + w / 2 + 8, l.cy], [l.cx - l.r - w / 2 - 8, l.cy]];
+      for (const [x, y] of spots) {
+        const box = { x: x - w / 2, y: y - ht / 2, w, h: ht };
+        if (box.x < 4 || box.y < 4 || box.x + w > innerWidth - 4 || box.y + ht > innerHeight - 4) continue;
+        if (panels.some((p) => overlap(box, p)) || placed.some((p) => overlap(box, p))) continue;
+        if (labels.some((o) => o.id !== l.id && o.seen && onDisc(box, o))) continue;
+        at = [x, y, box];
+        break;
       }
     }
-    if (el.children[0].textContent !== head) el.children[0].textContent = head;
-    if (el.children[1].textContent !== sub) el.children[1].textContent = sub;
-    el.className = `tag ${cls}${l.id === selected ? ' chosen' : ''}`;
-    const w = Math.max(head.length * 8, sub.length * 6.6) + 22;
-    const box = { x: l.x - w / 2, y: l.y - 20, w, h: 40 };
-    // Not under the header, or under the film's bars.
-    const top = $('#top').getBoundingClientRect();
-    const roof = top.bottom;
-    const hidden = !l.seen || box.y < roof || placed.some((p) => box.x < p.x + p.w && box.x + box.w > p.x && box.y < p.y + p.h && box.y + box.h > p.y);
-    el.style.visibility = hidden ? 'hidden' : '';
-    if (!hidden) {
-      placed.push(box);
-      el.style.transform = `translate(-50%,-50%) translate(${l.x.toFixed(1)}px,${l.y.toFixed(1)}px)`;
+    el.style.visibility = at ? '' : 'hidden';
+    if (at) {
+      placed.push(at[2]);
+      el.style.transform = `translate(-50%,-50%) translate(${at[0].toFixed(1)}px,${at[1].toFixed(1)}px)`;
     }
   }
   for (const [id, el] of tags) if (!seen.has(id)) { el.remove(); tags.delete(id); }
 }
 
-// Captions: each stays long enough to be read; what matters less gives way when there is a queue.
-const queue = [];
-let until = 0;
-const weight = { 'node-ready': 3, restore: 3, scale: 3, action: 2, 'pod-running': 2, pod: 1, 'node-gone': 3, gateway: 2, intro: 4 };
-export function say(text, type) {
-  if (!text || queue.at(-1)?.text === text) return;
-  queue.push({ text, w: weight[type] ?? 0 });
-  while (queue.length > 3) queue.splice(queue.findIndex((q) => q.w === Math.min(...queue.map((x) => x.w))), 1);
-}
-export function captions(now) {
+// The caption is the one of the beat that is playing, and no other.
+export function caption(text) {
   const el = $('#caption');
-  if (now < until) return;
-  const next = queue.shift();
-  if (next) {
-    el.textContent = next.text;
-    el.classList.add('shown');
-    until = now + (queue.length ? 2200 : 4200);
-  } else el.classList.remove('shown');
+  if (el.dataset.text === text) return false;
+  el.dataset.text = text;
+  if (text) el.textContent = text;
+  el.classList.toggle('shown', Boolean(text));
+  return true;
 }
-export function hush() {
-  queue.length = 0;
-  until = 0;
+
+// The big timers of a restore: each counts up to what was measured for that node. With many nodes, the quickest and
+// the slowest are shown.
+export function timers(beat, age, sample) {
+  const box = $('#timers');
+  const list = beat?.kind === 'restore' && age >= beat.timers[0].launch ? beat.timers : [];
+  const was = box.hidden;
+  box.hidden = !list.length;
+  if (!list.length) return was !== box.hidden;
+  let shown = list;
+  let rest = 0;
+  if (list.length > 2) {
+    const sorted = [...list].sort((a, b) => (a.seconds ?? Infinity) - (b.seconds ?? Infinity));
+    shown = [sorted[0], sorted.at(-1)];
+    rest = list.length - 2;
+  }
+  replace(box, shown.map((t) => {
+    const done = t.seconds !== null && age >= t.settle;
+    const value = t.seconds !== null ? timerValue(t, age) : Math.max(0, age - t.launch) / 1000;
+    const note = t.seconds === null ? 'restoring, so far' : `claim → Ready${t.src === 'api' ? ', ≈ to the second' : ''}${sample ? ' · SAMPLE' : ''}`;
+    return h('div', { class: `timer${done ? ' done' : ''}${t.seconds === null ? ' open' : ''}`, 'data-id': t.name },
+      h('p', { class: 'big' }, `${t.src === 'api' ? '≈' : ''}${value.toFixed(1)}`, h('span', {}, 's')),
+      h('p', { class: 'who' }, short(t.name)), h('p', { class: 'what' }, note));
+  }), rest > 0 && h('p', { class: 'rest', 'data-id': 'rest' }, `and ${rest} more`));
+  return was !== box.hidden;
+}
+
+const range = (list) => {
+  const s = list.map((x) => x.seconds);
+  const lo = Math.min(...s);
+  const hi = Math.max(...s);
+  return lo === hi ? sec(lo) : `${lo.toFixed(1)}–${sec(hi)}`;
+};
+
+// The end card holds what the recording measured, and says so when it measured nothing.
+export function ending(summary, sample) {
+  const rows = [['Node Ready', summary.ready, 'after its NodeClaim was made'], ['First pod Running on it', summary.pods, 'after that claim'], ['A pod as its own machine', summary.machines, 'from created to Running']]
+    .filter(([, list]) => list.length);
+  replace($('#ending-numbers'), rows.map(([what, list, from]) => h('div', { 'data-id': what },
+    h('dt', {}, what), h('dd', {}, h('b', {}, `${list.some((x) => x.src === 'api') ? '≈ ' : ''}${range(list)}`), h('span', {}, `${from}${list.length > 1 ? ` (${list.length} of them)` : ''}`)))),
+    rows.length === 0 && h('p', { 'data-id': 'none' }, 'This recording holds no complete restore, so there is no time to report.'));
+  $('#ending-note').textContent = sample ? 'SAMPLE run: these numbers are invented, not measured.' : 'Measured on the cluster this was recorded from.';
 }
