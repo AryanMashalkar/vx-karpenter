@@ -242,7 +242,7 @@ point_cost() {
   point=$(vx machine capture "$m" --name cost --json | jq -er .id) || return 1
   timeout 300 vx point wait "$point" >/dev/null || return 1
   d1=$(disk_mib) && a1=$(kib_available) || return 1
-  say "point cost: host disk used grew by $((d1 - d0)) MiB, memory available fell by $(mib $((a0 - a1))) MiB (one cold replica of 768 MiB, captured with vx machine capture; read from the host)"
+  say "point cost: host disk used grew by $((d1 - d0)) MiB, $( ((a0 > a1)) && echo "memory available fell by $(mib $((a0 - a1))) MiB" || echo "its effect on available memory was too small to read") (one cold replica of 768 MiB, captured with vx machine capture; read from the host)"
   vx point remove "$point" >/dev/null || return 1
 }
 kubectl scale deployment cold --replicas 1 >/dev/null

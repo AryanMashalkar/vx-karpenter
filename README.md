@@ -2,29 +2,30 @@
 
 **Kubernetes replicas forked from a running, warmed-up pod on [virtax](https://docs.virtax.dev): they do not start up again.**
 
-| One replica alone, Ready after the scale (median of 3 runs) | |
-|---|---|
-| Cold start | 55.58 s (range 55.38 to 55.99) |
-| **Forked** | **1.65 s** (range 1.63 to 1.71) |
+| One replica alone | Demo app, Ready after the scale (median of 3 runs) | Spring PetClinic REST, public image (one run) |
+|---|---|---|
+| Cold start | 56.82 s (range 55.33 to 56.90) | 37.81 s |
+| **Forked** | **1.72 s** (range 1.66 to 2.23) | **2.72 s** |
 
 Second, a burst of 4 more replicas at once (one run). The cold figure is **four CPU-bound warm-ups sharing one
 server**, not what one cold start takes:
 
 | 4 more replicas | Forked | Cold |
 |---|---|---|
-| All Ready | 3.12 s | 219.47 s |
-| Host memory they took, right after, idle | 79 MiB (20 a replica) | 1550 MiB (387 a replica) |
+| All Ready | 2.80 s | 221.42 s |
+| Host memory they took, right after, idle | 58 MiB (14 a replica) | 1537 MiB (384 a replica) |
 
-A sleeping pod answered a request through its Service in **1.06 s** (awake: 0.01 s, median of 5).
+A sleeping pod answered a request through its Service in **1.03 s** (awake: under 0.01 s, median of 5).
 
-Measured by [`e2e/fork.sh`](e2e/fork.sh), [run 51779916678](results/fork-2026-12-25-run51779916678.txt), 25 December 2026, on a **one-server virtax cluster
-on a GitHub runner** (8 GB) with **a demo app** ([`vx-warm`](cmd/vx-warm), which builds a search index in memory before
-it is Ready). The memory figure is the fall in the host's available memory while the replicas are idle: a copy takes
-more as it writes to the memory it shares. It excludes the point itself (a point of one such replica grew the host's disk
-use by 122 MiB) and the first replica of each. The same run went on to try an unmodified public application; that part
-failed on a bug in the script's comparison, since fixed, and nothing is claimed from it.
+Measured by [`e2e/fork.sh`](e2e/fork.sh), [run 51784570124](results/fork-2026-12-25-run51784570124.txt), 25 December 2026, on a **one-server virtax cluster
+on a GitHub runner** (8 GB). The demo app ([`vx-warm`](cmd/vx-warm)) builds a search index in memory before it is Ready;
+PetClinic is an application this project did not write, run unmodified, and its copy gave the same list of 6 vets as
+the pod it was forked from. The memory figure is for the demo app: the fall in the host's available memory while the
+replicas are idle; a copy takes more as it writes to the memory it shares. It excludes the point itself (a point of one
+such replica grew the host's disk use by 57 MiB; its effect on available memory was too small to read) and the first
+replica of each.
 
-![The console's race: one forked replica Ready in 1.65 s against 55.58 s cold](docs/race.jpg)
+![The console's race: one forked replica Ready in 1.72 s against 56.82 s cold](docs/race.jpg)
 
 ## Try it
 

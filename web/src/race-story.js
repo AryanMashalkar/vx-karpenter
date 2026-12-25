@@ -103,7 +103,7 @@ export function frameAt(data, t) {
     out.caption = !out.sent ? `Idle for ${data.sleep.after} s, a pod is hibernated: still Ready, but no machine is running.`
       : !out.answered ? 'A request arrives at its Service. Real time.'
         : `The sleeping pod woke and answered in ${data.sleep.answered} s.`;
-    const awake = data.awake ? `Awake, a request took ${data.awake.median} s (median of ${data.awake.requests}).` : `The next request took ${data.sleep.next} s.`;
+    const awake = data.awake ? `Awake, a request took ${data.awake.median || 'under 0.01'} s (median of ${data.awake.requests}).` : `The next request took ${data.sleep.next} s.`;
     out.note = `${awake} virtax had the machine running ${data.sleep.running} ms after it was asked for.`;
   }
   return out;

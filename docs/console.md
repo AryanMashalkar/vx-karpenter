@@ -15,9 +15,9 @@ Keys: arrows choose, `+` `-` scale, `M` new machine, `L` logs, `E` command, `X X
 board (also what is shown where there is no WebGL), `?` all of them. With reduced motion set, nothing flies.
 
 **The race.** The replay opens on forking: one replica cold against one forked (median of 3), then a burst of 4 and
-its memory, then a sleeping pod woken, and it stays there (`?race` goes straight to it). The public application's pair
-is shown only when the results say its whole part passed. The numbers are read from
-`results/fork-2026-12-25-run51779916678.txt` into `web/src/race-data.json` at every build; the clock runs in real time
+its memory, then Spring PetClinic REST cold against forked (one run), then a sleeping pod woken, and it stays there
+(`?race` goes straight to it). The PetClinic pair is shown only when the results say its whole part passed. The numbers are read from
+`results/fork-2026-12-25-run51784570124.txt` into `web/src/race-data.json` at every build; the clock runs in real time
 for 3 s and then 40× faster, and says so. The flight and the glow are illustration. The recorded tour of the console is
 an optional second part, a separate run.
 

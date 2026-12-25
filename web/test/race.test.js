@@ -14,14 +14,14 @@ test('the committed data is what the results file says, and no older', () => {
 });
 
 test('every number is parsed from the line that says it', () => {
-  assert.equal(data.run, '51779916678');
+  assert.equal(data.run, '51784570124');
   assert.equal(data.date, '25 December 2026');
-  assert.deepEqual(data.single, { cold: { median: 55.58, runs: 3 }, forked: { median: 1.65, runs: 3 } });
-  assert.deepEqual(data.warm, { replicas: 4, seconds: 3.12, mib: 79, mibEach: 20 });
-  assert.deepEqual(data.cold, { replicas: 4, seconds: 219.47, mib: 1550, mibEach: 387 });
-  assert.deepEqual(data.sleep, { after: 20, answered: 1.06, next: 0.01, running: 352 });
-  assert.deepEqual(data.awake, { median: 0.01, requests: 5 });
-  assert.equal(parseResults(text.replace('219.47', '199.5')).cold.seconds, 199.5);
+  assert.deepEqual(data.single, { cold: { median: 56.82, runs: 3 }, forked: { median: 1.72, runs: 3 } });
+  assert.deepEqual(data.warm, { replicas: 4, seconds: 2.8, mib: 58, mibEach: 14 });
+  assert.deepEqual(data.cold, { replicas: 4, seconds: 221.42, mib: 1537, mibEach: 384 });
+  assert.deepEqual(data.sleep, { after: 20, answered: 1.03, next: 0.01, running: 309 });
+  assert.deepEqual(data.awake, { median: 0, requests: 5 });
+  assert.equal(parseResults(text.replace('221.42', '199.5')).cold.seconds, 199.5);
 });
 
 test('a results file that lacks a line, or did not pass, is refused', () => {
@@ -30,21 +30,16 @@ test('a results file that lacks a line, or did not pass, is refused', () => {
   assert.throws(() => parseResults(text.replace(/^PASSED$/m, 'FAILED: no')), /did not pass/);
 });
 
-// The public application's lines, as they are when its part of the script passes.
-const passed = text.replace(/^FAILED: petclinic.*\nREAL APP FAILED.*$/m,
-  'petclinic: petclinic-a and petclinic-b give the same list of 6 vets\nreal app: PASSED');
-
 test('the public application is told only when all of it is there and passed', () => {
-  // The committed run timed it, but its comparison failed: nothing of it is shown.
-  assert.match(text, /^petclinic: forked replica Ready after/m);
-  assert.equal(data.petclinic, undefined);
-  assert.equal(acts(data).app, undefined);
-  assert.deepEqual(parseResults(passed).petclinic, { cold: 37.52, forked: 2.14, vets: 6 });
-  assert.equal(parseResults(passed.replace(/^petclinic: cold.*$/m, '')).petclinic, undefined);
-  const d = parseResults(passed);
-  const f = frameAt(d, acts(d).app.coldReady + 0.1);
-  assert.deepEqual([f.act, f.forked.seconds, f.cold.seconds], ['app', 2.14, 37.52]);
+  assert.deepEqual(data.petclinic, { cold: 37.81, forked: 2.72, vets: 6 });
+  const f = frameAt(data, acts(data).app.coldReady + 0.1);
+  assert.deepEqual([f.act, f.forked.seconds, f.cold.seconds], ['app', 2.72, 37.81]);
   assert.match(f.note, /same list of 6 vets/);
+  for (const bad of [text.replace(/^petclinic: cold.*$/m, ''), `${text}REAL APP FAILED\n`]) {
+    const d = parseResults(bad);
+    assert.equal(d.petclinic, undefined);
+    assert.equal(acts(d).app, undefined);
+  }
 });
 
 test('it opens on one replica against one, and the several come second, as warm-ups sharing a server', () => {
@@ -72,7 +67,8 @@ test('each clock is real time at first, then as many times faster as it says, an
 
 test('no replica is Ready before its measured time, and each clock stops there', () => {
   const a = acts(data);
-  for (let t = 0; t < a.memory; t += 0.05) {
+  for (let t = 0; t < a.sleep; t += 0.05) {
+    if (frameAt(data, t).act === 'memory') continue;
     const f = frameAt(data, t);
     const r = a[f.act];
     for (const [lane, seconds] of [[f.forked, r.forked], [f.cold, r.cold]]) {
@@ -84,11 +80,11 @@ test('no replica is Ready before its measured time, and each clock stops there',
 
 test('memory counts up to the measured amounts, and the cubes add up to them', () => {
   const a = acts(data);
-  const f = frameAt(data, a.sleep - 0.01);
-  assert.deepEqual([f.cold.mib, f.forked.mib], [1550, 79]);
-  assert.match(f.caption, /after the restore, while idle.*20× less/);
+  const f = frameAt(data, a.app.start - 0.01);
+  assert.deepEqual([f.cold.mib, f.forked.mib], [1537, 58]);
+  assert.match(f.caption, /after the restore, while idle.*27× less/);
   assert.match(f.note, /Excluding the point/);
-  for (const mib of [79, 1550, 40]) {
+  for (const mib of [58, 1537, 40]) {
     const { whole, part } = cubes(mib);
     assert.ok(Math.abs((whole + part) * CUBE - mib) < 1e-9);
   }
@@ -102,10 +98,11 @@ test('the sleeping pod answers after the measured time, on a real-time clock', (
   assert.ok(half.sent && !half.answered && Math.abs(half.seconds - 0.5) < 1e-9 && half.speed === 1);
   const done = frameAt(data, a.answered + 0.01);
   assert.deepEqual([done.answered, done.seconds], [true, data.sleep.answered]);
+  assert.match(done.note, /took under 0\.01 s/);
 });
 
 test('the race is under a minute and ends on forking, holding there', () => {
-  for (const d of [data, parseResults(passed)]) {
+  for (const d of [data, parseResults(`${text}REAL APP FAILED\n`)]) {
     const { duration } = acts(d);
     assert.ok(duration > 25 && duration < 45, `${duration}`);
     const end = frameAt(d, duration);

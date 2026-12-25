@@ -1,37 +1,42 @@
 {
-  "source": "results/fork-2026-12-25-run51779916678.txt",
-  "run": "51779916678",
+  "source": "results/fork-2026-12-25-run51784570124.txt",
+  "run": "51784570124",
   "date": "25 December 2026",
   "single": {
     "cold": {
-      "median": 55.58,
+      "median": 56.82,
       "runs": 3
     },
     "forked": {
-      "median": 1.65,
+      "median": 1.72,
       "runs": 3
     }
   },
   "warm": {
     "replicas": 4,
-    "seconds": 3.12,
-    "mib": 79,
-    "mibEach": 20
+    "seconds": 2.8,
+    "mib": 58,
+    "mibEach": 14
   },
   "cold": {
     "replicas": 4,
-    "seconds": 219.47,
-    "mib": 1550,
-    "mibEach": 387
+    "seconds": 221.42,
+    "mib": 1537,
+    "mibEach": 384
   },
   "sleep": {
     "after": 20,
-    "answered": 1.06,
+    "answered": 1.03,
     "next": 0.01,
-    "running": 352
+    "running": 309
   },
   "awake": {
-    "median": 0.01,
+    "median": 0,
     "requests": 5
+  },
+  "petclinic": {
+    "cold": 37.81,
+    "forked": 2.72,
+    "vets": 6
   }
 }

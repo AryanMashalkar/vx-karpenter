@@ -17,12 +17,13 @@ passed:
 
 On 25 December `e2e/fork.sh` ran: forked replicas, one replica cold and forked three times over, a burst forked and
 cold with the host's memory read, what a point costs, and pods hibernated after 20 s idle and woken by a request to
-their Service. Run 51779916678, at commit 642e648, passed all of that
-([output](../results/fork-2026-12-25-run51779916678.txt)); it includes the changes to sleeping and forked pods (the
+their Service. Run 51784570124, at commit 2e4cad3, passed all of that
+([output](../results/fork-2026-12-25-run51784570124.txt)); it includes the changes to sleeping and forked pods (the
 watch token, waking before a stop, the ReplicaSet check, when a pod is captured). Its last part, Spring PetClinic REST
-from its public image, timed a cold and a forked replica but failed on comparing their answers, on a bug in the script
-(an unquoted glob). Earlier runs: [51770502005](../results/fork-2026-12-25.txt),
-[51775833575](../results/fork-2026-12-25-fixed.txt).
+from its public image, passed too: cold replica Ready after 37.81 s, forked after 2.72 s (one run each), and both gave
+the same list of 6 vets. Earlier runs: [51770502005](../results/fork-2026-12-25.txt),
+[51775833575](../results/fork-2026-12-25-fixed.txt),
+[51779916678](../results/fork-2026-12-25-run51779916678.txt).
 
 `e2e/pods.sh` (pods as machines: job exit codes, a LoadBalancer, a volume read by a second pod, machines and disks
 removed) passed too. `killtest`, `e2e.sh`, `install.sh` and `pods.sh` last passed together on 24 December, with probes,
