@@ -1,11 +1,56 @@
 # vx-karpenter
 
-Kubernetes capacity from [virtax](https://docs.virtax.dev) machines, in two parts that can be used apart or together:
+**Kubernetes replicas forked from a running, warmed-up pod on [virtax](https://docs.virtax.dev): they do not start up again.**
 
-- **`vx-karpenter`**: a [Karpenter](https://karpenter.sh) provider. A new node is not booted: it is restored from a
-  *point*, a virtax snapshot of a node that has joined once, has its images, and is waiting to be told who it is.
+| Adding 4 replicas to 1 running | Forked | Cold |
+|---|---|---|
+| All 4 Ready after the scale | **2.24 s** | 220.69 s |
+| Host memory the 4 took | **71 MiB** (18 a replica) | 1542 MiB (386 a replica) |
+| A sleeping pod, request to answer | **1.08 s** | |
+
+Measured by [`e2e/fork.sh`](e2e/fork.sh), [run 51770502005](results/fork-2026-12-25.txt), 25 December 2026, under these
+conditions: **one-server virtax on a GitHub runner** (8 GB), **4 replicas**, **a demo app** ([`vx-warm`](cmd/vx-warm),
+which builds a search index in memory before it is Ready). The four cold replicas start at once and share that one
+server's CPU; one cold start alone took 55.51 s, and the first replica is cold either way. Memory is the fall in the
+host's available memory; the first replica of each, and the point, are not counted. One run, not an average.
+
+![The console's race: forked replicas Ready in 2.24 s against 220.69 s cold, and 71 MiB of host memory against 1542 MiB](docs/race.jpg)
+
+## Try it
+
+```sh
+# 1. No cluster: open web/dist/replay.html from a checkout in a browser, and press "Play the tour".
+kubectl apply -f deploy/install.yaml -f deploy/storage.yaml   # 2. on k3s on virtax, after the secret in "Quickstart"
+# 3. In a Deployment's pod template: annotation vx-karpenter.dev/fork: "true", nodeName: virtax, its toleration,
+#    and a readinessProbe that says when the app is warm (the YAML is under "Forked pods").
+kubectl scale deployment NAME --replicas 5                    # 4. once the first is Ready and has its point
+kubectl get events --field-selector reason=Forked             # 5. the replicas that were restored, not started
+```
+
+## Why Kubernetes can't do this
+
+A new replica is always started from its image: it boots, loads, computes and compiles everything its siblings already
+have in memory, and pays for that memory again. Kubernetes can have the kubelet write a container's checkpoint to a
+file, for debugging, but it has nothing that makes a Deployment's replicas from one. virtax captures a whole running
+machine, memory and disk, as a *point*, and makes new machines that carry on from there, sharing what they do not
+change. Here each pod is a virtax machine, so a replica can be a copy of a warm one. The same lets an idle pod be
+hibernated and woken by the next request, while Kubernetes still shows it `Ready`.
+
+**Know before you use it** (details under [Forked pods](#forked-pods) and [Limits](#limits)):
+
+- **A clone has the first pod's memory, secrets included.** Keys, tokens and seeded random state are copied.
+- **Security:** anyone who may create pods in a namespace can claim one of its ReplicaSets as owner, repeat its spec,
+  and be given a copy of a replica's memory. Do not use forking where that is not acceptable.
+- x86-64 and k3s only, and run on a one-server virtax cluster only. It is off unless a pod asks for it.
+
+## The rest of the repository
+
+Kubernetes capacity from virtax machines, in two parts that can be used apart or together:
+
 - **`vx-kubelet`**: a virtual node on which every pod is a virtax machine of its own, booted from the pod's OCI image,
-  with `kubectl logs` and `exec`, ClusterIP Services, volumes and load balancers.
+  with `kubectl logs` and `exec`, ClusterIP Services, volumes and load balancers. Forked and sleeping pods are its.
+- **`vx-karpenter`**: a [Karpenter](https://karpenter.sh) provider. A new node is not booted: it is restored from a
+  point, a snapshot of a node that has joined once, has its images, and is waiting to be told who it is.
 
 Built during the virtax holiday hackathon (21 December 2026 to 2 January 2027). The cluster is k3s whose nodes are
 virtax machines on one virtax network (`server` in `e2e/lib.sh` shows how the tests make one).
@@ -171,9 +216,10 @@ kernel's random generator is reseeded. Everything in memory is the first pod's:
 The first pod stands still for a moment while it is captured. The image is the point's: a tag that has moved since is
 not pulled until the template changes (`kubectl rollout restart` changes it). Replicas made before the point is there
 boot from the image. `cmd/vx-warm` is a demo that builds an in-memory index before it is Ready, and `e2e/fork.sh`
-starts it once and forks three more.
-It then forks a burst of replicas and starts as many cold, reading the host's memory around each, and puts pods to
-sleep and wakes them; those two parts have not yet run on a real cluster.
+starts it once and forks three more
+(each Ready 1.61 to 1.96 s after the scale). It then forks a burst of 4 replicas and starts as many cold, reading the
+host's memory around each, and puts pods to sleep and wakes them: the numbers at the top, from
+[`results/fork-2026-12-25.txt`](results/fork-2026-12-25.txt).
 
 #### Sleeping pods
 
@@ -226,6 +272,11 @@ kubectl port-forward -n vx-system deploy/vx-console 8484:8484
 Keys: arrows choose, `+` `-` scale, `M` new machine, `L` logs, `E` command, `X X` delete, `T` tour, `C` camera, `V` flat
 board (also what is shown where there is no WebGL), `?` all of them. With reduced motion set, nothing flies.
 
+**The race.** The replay's tour opens with cold replicas against forked ones, their memory, and a sleeping pod woken
+(`?race` shows that alone). Its numbers are read from `results/fork-2026-12-25.txt` into `web/src/race-data.json` at
+every build; the clock runs in real time for 3 s and then 40× faster, and says so. The flight and the glow are
+illustration. The tour that follows is a separate run.
+
 **Replay.** `?replay` plays a recording with a guided tour; `web/dist/replay.html` is the same in one file that opens
 without a server. Record one from a running console, then build it in:
 
@@ -265,6 +316,9 @@ passed:
 | `killtest/killtest.sh` (killtest) | a k3s node restored from a point joins as a new node; three restores, three machine ids, pod network across nodes |
 | `e2e/e2e.sh` (e2e) | `vx-karpenter point` makes the point, `vx-karpenter` runs inside the cluster from `deploy/karpenter.yaml`, the node class says whether it is Ready, nodes are added for pending pods and removed when empty |
 | `e2e/install.sh` (install) | `vx-kubelet` installed from `deploy/`: logs, exec, a volume claim, a LoadBalancer, and Services called by name from a pod machine |
+
+On 25 December `e2e/fork.sh` ran and passed: forked replicas, a burst forked and cold with the host's memory read, and
+pods hibernated after 20 s idle and woken by a request to their Service ([output](results/fork-2026-12-25.txt)).
 
 `e2e/pods.sh` (pods as machines: job exit codes, a LoadBalancer, a volume read by a second pod, machines and disks
 removed) passed too. All four last passed together on that day, with probes, restart recovery and the template's wipe

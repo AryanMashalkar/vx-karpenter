@@ -8,9 +8,11 @@ import { createScaler, createArm } from './controls.js';
 import { takeToken, live } from './source.js';
 import { createWorld } from './world.js';
 import * as hud from './hud.js';
+import { createRace } from './race.js';
 
 const params = new URLSearchParams(location.search);
-const replay = params.has('replay') || Boolean(window.__VX_RECORDING__);
+// ?race is the opening act alone, then the recorded tour if it is asked for.
+const replay = params.has('replay') || params.has('race') || Boolean(window.__VX_RECORDING__);
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const phone = window.matchMedia('(max-width: 900px), (max-height: 500px)');
 let model = createModel();
@@ -262,9 +264,29 @@ function showTitle(on) {
   layout();
 }
 
-function begin() {
+// ---- the race that opens the tour
+
+let race = null;
+function endRace() {
+  if (!race) return;
+  race.destroy();
+  race = null;
+  document.body.classList.remove('racing');
   showTitle(false);
   tour(true);
+}
+// With next, the recorded tour follows by itself; without it the race holds its last frame.
+function startRace(next) {
+  race?.destroy();
+  play(false);
+  showTitle(false);
+  document.body.classList.add('racing');
+  race = createRace({ reduced, next, onEnd: next ? () => setTimeout(endRace) : undefined, onSkip: endRace });
+}
+
+function begin() {
+  seek(0);
+  startRace(true);
 }
 
 // ---- keyboard
@@ -301,6 +323,12 @@ const once = new Set([scale, newMachine, logs, remove]);
 
 addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // During the race the page behind it is not steered.
+  if (race) {
+    if (e.key === 'Escape') race.skip();
+    else if (e.key === ' ' && !e.target.matches('button')) { e.preventDefault(); race.pause(); }
+    return;
+  }
   if (e.target.matches('input[type=text]')) { if (e.key === 'Escape') e.target.blur(); return; }
   // Space and the arrows keep their own meaning on a control that has one.
   if (e.key === ' ' && e.target.matches('button, input')) return;
@@ -344,7 +372,7 @@ for (const list of ['#roster', '#restores']) {
   });
 }
 $('#begin').addEventListener('click', begin);
-$('#again').addEventListener('click', () => { seek(0); tour(true); });
+$('#again').addEventListener('click', begin);
 $('#explore').addEventListener('click', () => { dismissed = true; tour(false); });
 
 try {
@@ -370,7 +398,8 @@ if (replay) {
   });
   try {
     load(window.__VX_RECORDING__ ?? await (await fetch('replay.jsonl')).text());
-    showTitle(true);
+    if (params.has('race')) startRace(false);
+    else showTitle(true);
   } catch (error) {
     toast(`The recording could not be read: ${error.message}`);
   }
@@ -426,7 +455,8 @@ function loop(now) {
   }
   if (beat !== playing) { playing = beat; moved = true; }
   if (moved) hud.measure();
-  if (world && !document.body.classList.contains('board')) {
+  race?.frame(elapsed);
+  if (world && !race && !document.body.classList.contains('board')) {
     world.frame(elapsed, { beat, age, tour: inCine(), cut });
     cut = false;
     // In the tour only what the beat is about is named; over a card, a timer or the end, nothing is.
@@ -437,6 +467,6 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 // For looking at it from outside: what is held, and which beat is on screen.
-window.__vx = { info: () => world?.info(), view: () => world?.view(), beats: () => player?.film.beats, seek: (t) => { play(false); world?.release(); seek(t); }, play };
+window.__vx = { race: () => race, info: () => world?.info(), view: () => world?.view(), beats: () => player?.film.beats, seek: (t) => { play(false); world?.release(); seek(t); }, play };
 layout();
 requestAnimationFrame(loop);

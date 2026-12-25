@@ -1,0 +1,31 @@
+{
+  "source": "results/fork-2026-12-25.txt",
+  "run": "51770502005",
+  "date": "25 December 2026",
+  "host": "one-server virtax cluster on a runner with 8 GB of memory",
+  "coldStart": 55.51,
+  "pointAfter": 4.02,
+  "forkedReady": [
+    1.61,
+    1.63,
+    1.96
+  ],
+  "warm": {
+    "replicas": 4,
+    "seconds": 2.24,
+    "mib": 71,
+    "mibEach": 18
+  },
+  "cold": {
+    "replicas": 4,
+    "seconds": 220.69,
+    "mib": 1542,
+    "mibEach": 386
+  },
+  "sleep": {
+    "after": 20,
+    "answered": 1.08,
+    "next": 1.04,
+    "running": 316
+  }
+}

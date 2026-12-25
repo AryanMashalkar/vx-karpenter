@@ -4,11 +4,13 @@ import { build } from 'esbuild';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseRecording } from './src/replay.js';
+import { writeRaceData } from './race-data.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const at = process.argv.indexOf('--data');
 const data = readFileSync(at > 0 ? process.argv[at + 1] : here('recording/run-2026-12-25.jsonl'), 'utf8');
 parseRecording(data);
+writeRaceData(); // the race's numbers are read from the results file at every build
 
 mkdirSync(here('dist'), { recursive: true });
 await build({
