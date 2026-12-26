@@ -1,0 +1,161 @@
+== 512 MiB of random memory, machine of 1536 MiB
+round 1 hibernate: 7.11 s
+round 1 wake to first command: 3.47 s
+round 1 whole memory read back: 1.57 s, checksum same
+round 2 hibernate: 0.38 s
+round 2 wake to first command: 3.31 s
+round 2 whole memory read back: 1.54 s, checksum same
+round 3 hibernate: 0.34 s
+round 3 wake to first command: 3.73 s
+round 3 whole memory read back: 1.61 s, checksum same
+hibernate right after wake: 0.26 s
+after that, checksum same
+from point, source stopped, to first command: 3.52 s
+== 2048 MiB of random memory, machine of 3072 MiB
+round 1 hibernate: 22.18 s
+round 1 wake to first command: 12.04 s
+round 1 whole memory read back: 6.02 s, checksum same
+round 2 hibernate: 0.94 s
+round 2 wake to first command: 11.27 s
+round 2 whole memory read back: 6.06 s, checksum same
+round 3 hibernate: 0.56 s
+round 3 wake to first command: 11.87 s
+round 3 whole memory read back: 6.14 s, checksum same
+hibernate right after wake: 0.34 s
+after that, checksum same
+from point, source stopped, to first command: 11.57 s
+######## PATCHED
+== 512 MiB of random memory, machine of 1536 MiB
+round 1 hibernate: 6.13 s
+round 1 wake to first command: 1.61 s
+round 1 whole memory read back: 1.86 s, checksum same
+round 2 hibernate: 0.29 s
+round 2 wake to first command: 1.34 s
+round 2 whole memory read back: 1.77 s, checksum same
+round 3 hibernate: 0.38 s
+round 3 wake to first command: 1.32 s
+round 3 whole memory read back: 1.85 s, checksum same
+hibernate right after wake: 5.60 s
+after that, checksum same
+from point, source stopped, to first command: 1.67 s
+== 2048 MiB of random memory, machine of 3072 MiB
+round 1 hibernate: 18.03 s
+round 1 wake to first command: 2.06 s
+round 1 whole memory read back: 10.78 s, checksum same
+round 2 hibernate: 0.63 s
+round 2 wake to first command: 1.34 s
+round 2 whole memory read back: 11.18 s, checksum same
+round 3 hibernate: 1.00 s
+round 3 wake to first command: 1.41 s
+round 3 whole memory read back: 11.12 s, checksum same
+hibernate right after wake: 35.79 s
+after that, checksum same
+from point, source stopped, to first command: 1.41 s
+######## PATCHED, again (2)
+== 512 MiB of random memory, machine of 1536 MiB
+round 1 hibernate: 5.37 s
+round 1 wake to first command: 1.85 s
+round 1 whole memory read back: 1.92 s, checksum same
+round 2 hibernate: 0.31 s
+round 2 wake to first command: 1.73 s
+round 2 whole memory read back: 1.90 s, checksum same
+round 3 hibernate: 0.30 s
+round 3 wake to first command: 2.14 s
+round 3 whole memory read back: 2.37 s, checksum same
+hibernate right after wake: 5.75 s
+after that, checksum same
+from point, source stopped, to first command: 1.44 s
+== 2048 MiB of random memory, machine of 3072 MiB
+round 1 hibernate: 18.50 s
+round 1 wake to first command: 1.44 s
+round 1 whole memory read back: 11.11 s, checksum same
+round 2 hibernate: 0.55 s
+round 2 wake to first command: 1.07 s
+round 2 whole memory read back: 11.15 s, checksum same
+round 3 hibernate: 0.54 s
+round 3 wake to first command: 1.45 s
+round 3 whole memory read back: 11.13 s, checksum same
+hibernate right after wake: 35.53 s
+after that, checksum same
+from point, source stopped, to first command: 1.65 s
+pass 2: ok
+######## PATCHED, again (3)
+== 512 MiB of random memory, machine of 1536 MiB
+round 1 hibernate: 5.42 s
+round 1 wake to first command: 1.66 s
+round 1 whole memory read back: 1.88 s, checksum same
+round 2 hibernate: 0.31 s
+round 2 wake to first command: 1.26 s
+round 2 whole memory read back: 2.06 s, checksum same
+round 3 hibernate: 0.33 s
+round 3 wake to first command: 1.49 s
+round 3 whole memory read back: 1.90 s, checksum same
+hibernate right after wake: 5.86 s
+after that, checksum same
+from point, source stopped, to first command: 1.47 s
+== 2048 MiB of random memory, machine of 3072 MiB
+round 1 hibernate: 17.31 s
+round 1 wake to first command: 2.42 s
+round 1 whole memory read back: 10.12 s, checksum same
+round 2 hibernate: 0.53 s
+round 2 wake to first command: 1.61 s
+round 2 whole memory read back: 11.88 s, checksum same
+round 3 hibernate: 1.02 s
+round 3 wake to first command: 1.80 s
+round 3 whole memory read back: 10.64 s, checksum same
+hibernate right after wake: 35.73 s
+after that, checksum same
+from point, source stopped, to first command: 1.37 s
+pass 3: ok
+######## PATCHED, again (4)
+== 512 MiB of random memory, machine of 1536 MiB
+round 1 hibernate: 5.38 s
+round 1 wake to first command: 1.63 s
+round 1 whole memory read back: 1.92 s, checksum same
+round 2 hibernate: 0.36 s
+round 2 wake to first command: 4.39 s
+round 2 whole memory read back: 1.61 s, checksum same
+round 3 hibernate: 0.47 s
+round 3 wake to first command: 1.52 s
+round 3 whole memory read back: 1.82 s, checksum same
+hibernate right after wake: 5.72 s
+after that, checksum same
+from point, source stopped, to first command: 1.54 s
+== 2048 MiB of random memory, machine of 3072 MiB
+round 1 hibernate: 17.88 s
+round 1 wake to first command: 1.74 s
+round 1 whole memory read back: 10.64 s, checksum same
+round 2 hibernate: 0.52 s
+round 2 wake to first command: 1.49 s
+round 2 whole memory read back: 10.83 s, checksum same
+round 3 hibernate: 0.53 s
+round 3 wake to first command: 1.42 s
+round 3 whole memory read back: 11.05 s, checksum same
+hibernate right after wake: 35.77 s
+after that, checksum same
+from point, source stopped, to first command: 1.33 s
+pass 4: ok
+######## PATCHED, again (5)
+== 512 MiB of random memory, machine of 1536 MiB
+round 1 hibernate: 5.49 s
+round 1 wake to first command: 1.83 s
+round 1 whole memory read back: 1.94 s, checksum same
+round 2 hibernate: 0.31 s
+round 2 wake to first command: 1.58 s
+round 2 whole memory read back: 1.72 s, checksum same
+round 3 hibernate: 0.28 s
+round 3 wake to first command: 1.23 s
+round 3 whole memory read back: 1.98 s, checksum same
+hibernate right after wake: 5.64 s
+after that, checksum same
+from point, source stopped, to first command: 2.25 s
+== 2048 MiB of random memory, machine of 3072 MiB
+round 1 hibernate: 18.25 s
+round 1 wake to first command: 2.22 s
+round 1 whole memory read back: 10.54 s, checksum same
+round 2 hibernate: 0.65 s
+round 2 wake to first command: 1.36 s
+round 2 whole memory read back: 10.98 s, checksum same
+round 3 hibernate: 0.54 s
+round 3 wake to first command: 1.40 s
+round 3 whole memory read back: 11.01 s, checksum same
