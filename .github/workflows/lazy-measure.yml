@@ -12,7 +12,7 @@ concurrency:
 jobs:
   measure:
     runs-on: ubuntu-26.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Probe the host
@@ -73,14 +73,21 @@ jobs:
           echo "######## PATCHED"
           SUFFIX=b bash lazy/measure.sh
           prev=8
-          for v in "32 8" "2 1"; do
-            set -- $v
-            printf 'Environment=VIRTAX_EARLY_IN_FLIGHT=%s VIRTAX_EARLY_AHEAD=%s\n' "$1" "$2" | sudo tee -a /etc/systemd/system/virtax-storage.service.d/early.conf >/dev/null
-            sudo systemctl daemon-reload; sudo systemctl restart virtax-storage virtax-worker; sleep 20
-            echo "######## PATCHED in flight $1, ahead $2"; cp lazy/results.txt "$HOME/patched-$prev.txt"; prev=$1
-            SUFFIX=v$1 bash lazy/measure.sh
+          cp lazy/results.txt "$HOME/patched.txt"
+          for n in 2 3 4 5; do
+            echo "######## PATCHED, again ($n)"
+            SUFFIX=r$n bash lazy/measure.sh && echo "pass $n: ok" | tee -a "$HOME/passes.txt" || {
+              echo "pass $n: FAILED" | tee -a "$HOME/passes.txt"
+              sudo dmesg | tail -40
+              sudo journalctl --since "3 min ago" -o cat --no-pager | grep -E 'WARN|ERROR|may be mapped|ahead of|brought' | tail -40
+              for m in $(vx machine list --json | jq -r '.machines[].id'); do
+                sleep 30; vx machine exec "$m" -- true && echo "$m answers 30 s later" || echo "$m still does not answer"
+                vx machine logs "$m" 2>&1 | tail -20
+                vx machine stop "$m" --force --wait || true; vx machine remove "$m" --disks all || true
+              done
+            }
           done
-          for f in "$HOME"/patched-*.txt; do echo "######## $f"; cat "$f"; done
+          echo "######## FIRST PATCHED"; cat "$HOME/patched.txt"; cat "$HOME/passes.txt"
           echo "######## STOCK, AGAIN FOR COMPARISON"; cat "$HOME/stock.txt"
           echo "######## LAST"; cat lazy/results.txt
           sudo journalctl -o cat --no-pager | grep -E 'may be mapped|ahead of their turn|virtax_host|BUG:|Oops' | tail -60

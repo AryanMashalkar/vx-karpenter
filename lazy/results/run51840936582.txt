@@ -1,0 +1,40 @@
+######## STOCK, AGAIN FOR COMPARISON
+virtax vx 0.1.21, built from defc4b89c7bf02fb8206424f1e828d8444fabe9f.; 7.0.0-1024-azure; 2026-12-25T20:10:15Z
+== 512 MiB of random memory, machine of 1536 MiB
+round 1 hibernate: 7.22 s
+round 1 wake to first command: 3.26 s
+round 1 whole memory read back: 1.57 s, checksum same
+round 2 hibernate: 0.32 s
+round 2 wake to first command: 3.32 s
+round 2 whole memory read back: 1.60 s, checksum same
+round 3 hibernate: 0.29 s
+round 3 wake to first command: 3.34 s
+round 3 whole memory read back: 1.60 s, checksum same
+from point, source stopped, to first command: 3.45 s
+== 2048 MiB of random memory, machine of 3072 MiB
+round 1 hibernate: 23.61 s
+round 1 wake to first command: 11.23 s
+round 1 whole memory read back: 5.85 s, checksum same
+round 2 hibernate: 0.52 s
+round 2 wake to first command: 11.22 s
+round 2 whole memory read back: 5.99 s, checksum same
+round 3 hibernate: 0.59 s
+round 3 wake to first command: 11.33 s
+round 3 whole memory read back: 6.09 s, checksum same
+from point, source stopped, to first command: 11.44 s
+######## PATCHED
+virtax vx 0.1.21, built from defc4b89c7bf02fb8206424f1e828d8444fabe9f.; 7.0.0-1024-azure; 2026-12-25T20:22:25Z
+== 512 MiB of random memory, machine of 1536 MiB
+round 1 hibernate: 7.03 s
+round 1 wake to first command: 3.21 s
+round 1 whole memory read back: 1.58 s, checksum same
+round 2 hibernate: 0.38 s
+round 2 wake to first command: 3.23 s
+round 2 whole memory read back: 1.62 s, checksum same
+round 3 hibernate: 0.36 s
+round 3 wake to first command: 3.22 s
+round 3 whole memory read back: 1.64 s, checksum same
+from point, source stopped, to first command: 3.31 s
+== 2048 MiB of random memory, machine of 3072 MiB
+round 1 hibernate: 23.66 s
+round 1 wake to first command: 7.82 s
