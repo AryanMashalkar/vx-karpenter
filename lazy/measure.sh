@@ -60,6 +60,10 @@ for MB in 512 2048; do
   logs_since "$mark" | tee -a lazy/results.txt
   vx machine stop "$f" --force --wait >/dev/null; vx machine remove "$f" --disks all >/dev/null
   vx machine remove "$id" --disks all >/dev/null
+  # Points and spare disks would fill the pool over repeated runs.
+  vx point remove "$point" >/dev/null 2>&1 || true
+  vx disk remove "$fdisk" >/dev/null 2>&1 || true
 done
+vx disk remove "$BASE" >/dev/null 2>&1 || true
 say "all worker log lines about bringing memory:"
 sudo journalctl -o cat --no-pager | grep -ciE 'layer of memory was brought' | tee -a lazy/results.txt
