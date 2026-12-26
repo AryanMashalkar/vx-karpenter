@@ -1,0 +1,101 @@
+# Measures how long virtax makes a machine wait for its memory, on a one-server cluster on the runner.
+name: virtax-change
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: virtax-change
+  cancel-in-progress: true
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe the host
+        run: |
+          uname -r; nproc; free -h; df -h /
+          ls -l /dev/kvm
+      - name: Free disk space
+        # A virtax worker holds back machines' disk writes while its disk has under 20 GiB free.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/share/swift /usr/local/share/powershell
+          sudo docker system prune -af >/dev/null
+          df -h /
+      - name: Let the installer reach this host over SSH
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server jq
+          sudo systemctl start ssh
+          chmod go-w "$HOME"
+          install -d -m 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          IP=$(ip -j route get 1.1.1.1 | jq -r '.[0].prefsrc')
+          CARD=$(ip -j route get 1.1.1.1 | jq -r '.[0].dev')
+          echo "IP=$IP" >> "$GITHUB_ENV"
+          echo "CARD=$CARD" >> "$GITHUB_ENV"
+          ssh-keyscan -H "$IP" >> ~/.ssh/known_hosts
+          ssh "$USER@$IP" 'sudo -n true'
+          # The runner's Docker sets the FORWARD policy to DROP, which would cut machines off.
+          sudo sysctl -w net.ipv4.conf.all.rp_filter=2
+          sudo iptables -I FORWARD -s 10.64.0.0/10 -j ACCEPT
+          sudo iptables -I FORWARD -d 10.64.0.0/10 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+      - name: Install virtax on one server
+        run: |
+          mkdir -p ~/virtax && cd ~/virtax
+          BASE=https://storage.googleapis.com/virtax-releases/latest
+          BIN=virtax-install-linux-x86_64
+          curl -fsSLO "$BASE/$BIN"
+          curl -fsSLO "$BASE/SHA256SUMS"
+          grep " $BIN\$" SHA256SUMS | sha256sum -c
+          install -m 755 "$BIN" virtax-install
+          ./virtax-install init --example single-node
+          sed -i "s/ubuntu@192\.0\.2\.10/$USER@$IP/; s/192\.0\.2\.10/$IP/g; s/^outside = .*/outside = \"$CARD\"/; s/\"64GiB\"/\"30GiB\"/" cluster.toml
+          ./virtax-install up cluster.toml
+          curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Measure
+        run: |
+          export VIRTAX_API="$IP"
+          VIRTAX_API_KEY=$(cat ~/virtax/.virtax-state/api-key)
+          echo "::add-mask::$VIRTAX_API_KEY"
+          export VIRTAX_API_KEY
+          bash virtax-change/measure.sh
+          cp virtax-change/results.txt "$HOME/stock.txt"
+          bash virtax-change/build.sh
+          for _ in $(seq 60); do vx node list 2>/dev/null | grep -qi ready && break; sleep 2; done
+          vx node list
+          echo "######## PATCHED"
+          SUFFIX=b bash virtax-change/measure.sh
+          prev=8
+          cp virtax-change/results.txt "$HOME/patched.txt"
+          for n in 2 3 4 5; do
+            echo "######## PATCHED, again ($n)"
+            SUFFIX=r$n bash virtax-change/measure.sh && echo "pass $n: ok" | tee -a "$HOME/passes.txt" || {
+              echo "pass $n: FAILED" | tee -a "$HOME/passes.txt"
+              sudo dmesg | tail -40
+              sudo journalctl --since "3 min ago" -o cat --no-pager | grep -E 'WARN|ERROR|may be mapped|ahead of|brought' | tail -40
+              for m in $(vx machine list --json | jq -r '.machines[].id'); do
+                sleep 30; vx machine exec "$m" -- true && echo "$m answers 30 s later" || echo "$m still does not answer"
+                vx machine logs "$m" 2>&1 | tail -20
+                vx machine stop "$m" --force --wait || true; vx machine remove "$m" --disks all || true
+              done
+            }
+          done
+          echo "######## FIRST PATCHED"; cat "$HOME/patched.txt"; cat "$HOME/passes.txt"
+          echo "######## STOCK, AGAIN FOR COMPARISON"; cat "$HOME/stock.txt"
+          echo "######## LAST"; cat virtax-change/results.txt
+          sudo journalctl -o cat --no-pager | grep -E 'may be mapped|ahead of their turn|virtax_host|BUG:|Oops' | tail -60
+          sudo dmesg | grep -iE 'bug|oops|virtax|soft lockup|hung' | tail -30 || true
+      - name: What went wrong
+        if: failure()
+        run: |
+          export VIRTAX_API="$IP"
+          export VIRTAX_API_KEY=$(cat ~/virtax/.virtax-state/api-key)
+          vx machine list || true
+          sudo journalctl -o cat --no-pager | grep -E 'WARN|ERROR' | tail -60 || true
+          sudo dmesg | tail -60 || true
+          free -h; df -h /

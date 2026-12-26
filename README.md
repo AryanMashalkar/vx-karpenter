@@ -49,6 +49,20 @@ replica of each.
 2. The first replica to pass its `readinessProbe` is captured, memory and disk, as a virtax point.
 3. Replicas made after that are restored from the point: they carry on where it was instead of starting up.
 
+## And we changed virtax itself
+
+virtax waits for all of a machine's memory before it runs it. [Our patch](virtax-change/README.md) runs it while the
+memory is still arriving:
+
+| A machine holding 2 GB | Stock virtax | **Changed** |
+|---|---|---|
+| Wake from hibernation to first command | 11.87 s | **1.45 s** |
+| Start from a point to first command | 11.57 s | **1.39 s** |
+
+Measured on a one-server cluster on a GitHub runner; all memory checksums matched. It is experimental, and hibernating
+right after a wake gets slower (36 s). It does not make the forks above faster on one server. The numbers above this
+section are from stock virtax. [Details, limits and licence](virtax-change/README.md).
+
 ## Try it
 
 ```sh
@@ -189,3 +203,5 @@ virtax calls; `deploy/` manifests; `proto/` virtax's API definitions (see `proto
 ## License
 
 Apache-2.0, see [`LICENSE`](LICENSE).
+
+The patch in [`virtax-change/`](virtax-change/README.md#licence) is under virtax's own licences, not Apache-2.0.
