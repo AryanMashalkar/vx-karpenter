@@ -71,7 +71,10 @@ for r in $(seq 6); do
   point=$(vx machine capture "$id" --name "stress-q$r" --json | jq -er .id) || { found "3.$r capture refused"; continue; }
   e=$(vx machine hibernate "$id" 2>&1 >/dev/null) || say "3.$r hibernate during a capture refused: ${e:0:200}"
   timeout 200 vx point wait "$point" >/dev/null || found "3.$r the point never became ready"
-  vx machine wake "$id" >/dev/null 2>&1; is "$id" running || { is "$id" hibernated && vx machine wake "$id" >/dev/null && is "$id" running; } || { found "3.$r the source is $(phase "$id")"; break; }
+  # A hibernation that was accepted is waited for: waking first would race it.
+  [[ -z $e ]] && { is "$id" hibernated || found "3.$r did not hibernate, it is $(phase "$id")"; }
+  [[ $(phase "$id") == *[Hh]ibernat* ]] && vx machine wake "$id" >/dev/null 2>&1
+  is "$id" running || { found "3.$r the source is $(phase "$id")"; break; }
   check "$id" "3.$r source after capture and hibernate" || break
   vx point remove "$point" >/dev/null 2>&1
 done
