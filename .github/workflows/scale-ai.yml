@@ -1,0 +1,102 @@
+# A HorizontalPodAutoscaler adds replicas under load, forked and cold, on a one-server virtax cluster on the runner.
+name: scale-ai
+on:
+  workflow_dispatch:
+  push:
+    paths: ["e2e/scale-ai.sh", ".github/workflows/scale-ai.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: scale-ai
+  cancel-in-progress: true
+jobs:
+  e2e:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe the host
+        run: |
+          uname -r; nproc; free -h; df -h /
+          ls -l /dev/kvm
+      - name: Free disk space
+        # A virtax worker holds back machines' disk writes while its disk has under 20 GiB free.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/share/swift /usr/local/share/powershell
+          sudo docker system prune -af >/dev/null
+          df -h /
+      # After the disk is freed: that removes the tool cache Go is installed in.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Unit tests
+        run: go vet ./cmd/... ./internal/kubelet ./internal/virtax ./internal/provider ./internal/jointoken ./pkg/... && go test ./internal/... && go build ./cmd/vx-karpenter ./cmd/vx-kubelet
+      - name: Let the installer reach this host over SSH
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server jq
+          sudo systemctl start ssh
+          chmod go-w "$HOME"
+          install -d -m 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          IP=$(ip -j route get 1.1.1.1 | jq -r '.[0].prefsrc')
+          CARD=$(ip -j route get 1.1.1.1 | jq -r '.[0].dev')
+          echo "IP=$IP" >> "$GITHUB_ENV"
+          echo "CARD=$CARD" >> "$GITHUB_ENV"
+          ssh-keyscan -H "$IP" >> ~/.ssh/known_hosts
+          ssh "$USER@$IP" 'sudo -n true'
+          # The runner's Docker sets the FORWARD policy to DROP, which would cut machines off.
+          sudo sysctl -w net.ipv4.conf.all.rp_filter=2
+          sudo iptables -I FORWARD -s 10.64.0.0/10 -j ACCEPT
+          sudo iptables -I FORWARD -d 10.64.0.0/10 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+      - name: Install virtax on one server
+        run: |
+          mkdir -p ~/virtax && cd ~/virtax
+          BASE=https://storage.googleapis.com/virtax-releases/latest
+          BIN=virtax-install-linux-x86_64
+          curl -fsSLO "$BASE/$BIN"
+          curl -fsSLO "$BASE/SHA256SUMS"
+          grep " $BIN\$" SHA256SUMS | sha256sum -c
+          install -m 755 "$BIN" virtax-install
+          ./virtax-install init --example single-node
+          sed -i "s/ubuntu@192\.0\.2\.10/$USER@$IP/; s/192\.0\.2\.10/$IP/g; s/^outside = .*/outside = \"$CARD\"/; s/\"64GiB\"/\"30GiB\"/; s/to = 32767 }/to = 32767 }, { from = 8000, to = 8999 }/" cluster.toml
+          # A name for virtax's API that machines can reach: through the ingress, on port 443.
+          printf '\n[cluster.api]\nhostname = "api.%s.sslip.io"\n' "${IP//./-}" >> cluster.toml
+          ./virtax-install up cluster.toml
+          curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: End to end
+        run: |
+          export VIRTAX_API="$IP"
+          VIRTAX_API_KEY=$(cat ~/virtax/.virtax-state/api-key)
+          echo "::add-mask::$VIRTAX_API_KEY"
+          export VIRTAX_API_KEY
+          vx node list
+          bash e2e/scale-ai.sh
+      - name: What went wrong
+        if: failure()
+        run: |
+          export VIRTAX_API="$IP"
+          export VIRTAX_API_KEY=$(cat ~/virtax/.virtax-state/api-key)
+          vx machine list || true
+          for m in $(vx machine list --json | jq -r '.machines[].id'); do
+            echo "=== $m"; vx machine get "$m" || true; vx machine logs "$m" 2>&1 | tail -120 || true
+            vx machine exec "$m" -- tail -30 /var/log/prime.log 2>&1 || true
+          done
+          for m in $(vx machine list --json | jq -r '.machines[].id'); do
+            vx machine exec "$m" -- sh -c 'env | head; kubectl get nodes,pods -A -o wide' 2>&1 | tail -30 || true
+          done
+          free -h; df -h /
+      - name: Controller log
+        if: failure()
+        run: |
+          tail -c 20000 e2e/kubelet.log || true
+          export KUBECONFIG=$PWD/e2e/kubeconfig
+          kubectl get nodes,pods,endpointslices -A -o wide || true
+          kubectl describe pods || true
+      - name: Results
+        if: always()
+        run: |
+          [ -f e2e/scale-ai-results.txt ] && { echo '```'; cat e2e/scale-ai-results.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
