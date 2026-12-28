@@ -8,12 +8,14 @@ package pods
 // the machine that was captured, so a restart of this program forgets none of it.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"regexp"
 	"strings"
@@ -29,6 +31,12 @@ import (
 
 // ForkAnnotation on a pod, set to "true", asks for it to be forked.
 const ForkAnnotation = "vx-karpenter.dev/fork"
+
+// AfterForkAnnotation on a pod names a command, run with /bin/sh -c in each copy once its readiness probe passes and
+// before it is Ready: a program that keeps random state of its own (a seeded PRNG, OpenSSL's generator) can reseed it
+// there. Until the command exits 0 the copy is not Ready; one that is never Ready is made anew from its image. It is
+// not run in the pod that was captured.
+const AfterForkAnnotation = "vx-karpenter.dev/after-fork"
 
 // A point that is still not ready after this long is taken to be stuck.
 const captureLongest = 10 * time.Minute
@@ -334,13 +342,22 @@ func (p *Provider) watchCopy(k string, made uint64, point string, patience time.
 	delete(p.copyReady, made)
 	p.mu.Unlock()
 	pod := p.current(k, made)
+	// A copy that is not Ready yet keeps waiting for its after-fork command, also when virtax cannot be reached.
+	forget := func() {
+		p.mu.Lock()
+		delete(p.afterFork, made)
+		delete(p.hookSaid, made)
+		p.mu.Unlock()
+	}
 	if pod == nil || wasReady {
+		forget()
 		return
 	}
 	// A virtax that cannot be reached says nothing of the point.
 	if !p.reachable() {
 		return
 	}
+	forget()
 	why := fmt.Sprintf("restored from point %s, not Ready after %s", point, patience)
 	p.event(pod, true, "ForkFailed", "%s: making it anew from its image", why)
 	ctx, cancel := context.WithTimeout(context.Background(), p.Timeout)
@@ -370,4 +387,42 @@ func (p *Provider) dropPoints(ctx context.Context, points []virtax.ForkPoint, po
 		}
 	}
 	return failures
+}
+
+// afterForked runs a copy's after-fork command, if it has one that has not passed yet, and says whether the copy may
+// be Ready. A failure is said once, and the command is run again at the next passing probe.
+func (p *Provider) afterForked(made uint64, pod *corev1.Pod) bool {
+	p.mu.Lock()
+	command, waiting := p.afterFork[made]
+	p.mu.Unlock()
+	if !waiting {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), p.Timeout)
+	defer cancel()
+	var stderr bytes.Buffer
+	code, err := p.machines.Exec(ctx, MachineName(pod), virtax.Command{Args: []string{"/bin/sh", "-c", command},
+		Stdout: io.Discard, Stderr: &stderr})
+	if err == nil && code == 0 {
+		p.mu.Lock()
+		delete(p.afterFork, made)
+		p.mu.Unlock()
+		p.event(pod, false, "AfterForkRan", "%s", command)
+		return true
+	}
+	why := fmt.Sprintf("exit code %d", code)
+	if err != nil {
+		why = err.Error()
+	}
+	if s := strings.TrimSpace(stderr.String()); s != "" {
+		why += ": " + s[:min(len(s), 200)]
+	}
+	p.mu.Lock()
+	said := p.hookSaid[made]
+	p.hookSaid[made] = true
+	p.mu.Unlock()
+	if !said {
+		p.event(pod, true, "AfterForkFailed", "not Ready until it passes: %s", why)
+	}
+	return false
 }

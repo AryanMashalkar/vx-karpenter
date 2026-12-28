@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -464,5 +465,90 @@ func TestAPodThatWasReadyBeforeARestartIsNotCaptured(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if p.captures() != 0 {
 		t.Fatal("captured")
+	}
+}
+
+func withAfterFork(command string) func(*corev1.Pod) {
+	return func(q *corev1.Pod) { q.Annotations[AfterForkAnnotation] = command }
+}
+
+// hooks counts the after-fork commands run, and answers them with code.
+func hooks(p *forked, code int) *atomic.Int32 {
+	n := new(atomic.Int32)
+	p.f.set(func() {
+		p.f.probe = func(args []string) (int, error) {
+			if len(args) == 3 && args[0] == "/bin/sh" && args[1] == "-c" {
+				n.Add(1)
+				return code, nil
+			}
+			return 0, nil
+		}
+	})
+	return n
+}
+
+func TestACopyRunsItsAfterForkCommandBeforeItIsReady(t *testing.T) {
+	p := forking(t)
+	ran := hooks(p, 0)
+	p.create(t, replica("web-a", "aaaaaaaa-1", withAfterFork("kill -USR1 1")))
+	eventually(t, func() bool { return p.captures() == 1 })
+	if n := int(ran.Load()); n != 0 {
+		t.Fatalf("run in the pod that was captured: %d", n)
+	}
+	p.create(t, replica("web-b", "bbbbbbbb-2", withAfterFork("kill -USR1 1")))
+	eventually(t, func() bool {
+		q, _ := p.GetPod(context.Background(), "default", "web-b")
+		return q.Status.ContainerStatuses[0].Ready
+	})
+	if n := int(ran.Load()); n != 1 {
+		t.Fatalf("run %d times", n)
+	}
+	if said := p.said("AfterForkRan"); !strings.Contains(said, "web-b") {
+		t.Fatalf("%q", said)
+	}
+	// Once Ready, it is not run again.
+	time.Sleep(20 * time.Millisecond)
+	if n := int(ran.Load()); n != 1 {
+		t.Fatalf("run %d times", n)
+	}
+}
+
+func TestACopyWhoseAfterForkCommandFailsIsNotReadyAndIsMadeAnew(t *testing.T) {
+	p := forking(t)
+	p.create(t, replica("web-a", "aaaaaaaa-1", withAfterFork("false")))
+	eventually(t, func() bool { return p.captures() == 1 })
+	ran := hooks(p, 1)
+	p.Forking.Patience = 100 * time.Millisecond
+	p.create(t, replica("web-b", "bbbbbbbb-2", withAfterFork("false")))
+	isReady := func() bool {
+		q, _ := p.GetPod(context.Background(), "default", "web-b")
+		return q.Status.ContainerStatuses[0].Ready
+	}
+	eventually(t, func() bool { return int(ran.Load()) >= 2 })
+	if isReady() {
+		t.Fatal("Ready although its after-fork command failed")
+	}
+	if p.f.count(func() int { return strings.Count(strings.Join(p.events, "\n"), "AfterForkFailed") }) != 1 {
+		t.Fatalf("said %v", p.events)
+	}
+	// Never Ready, it is made anew from its image and its point is dropped.
+	eventually(t, func() bool { return p.f.runs() == 2 })
+	if p.f.count(func() int { return len(p.f.dropped) }) != 1 {
+		t.Fatalf("dropped %v", p.f.dropped)
+	}
+}
+
+func TestACopyWithoutAnAfterForkCommandIsReadyAsBefore(t *testing.T) {
+	p := forking(t)
+	ran := hooks(p, 1)
+	p.create(t, replica("web-a", "aaaaaaaa-1"))
+	eventually(t, func() bool { return p.captures() == 1 })
+	p.create(t, replica("web-b", "bbbbbbbb-2"))
+	eventually(t, func() bool {
+		q, _ := p.GetPod(context.Background(), "default", "web-b")
+		return q.Status.ContainerStatuses[0].Ready
+	})
+	if n := int(ran.Load()); n != 0 {
+		t.Fatalf("run %d times", n)
 	}
 }

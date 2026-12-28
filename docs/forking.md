@@ -61,13 +61,31 @@ kernel's random generator is reseeded. Everything in memory is the first pod's:
 - environment variables, `HOSTNAME` among them, the Services' variables, and anything the program read once at start
   (its host name, its IP address, an instance id);
 - random state the program keeps itself (a seeded PRNG, a userspace TLS library's generator, a counter for ids): copies
-  go on alike. Draw from the kernel (`getrandom`, `crypto/rand`) after the start where it matters. What is drawn in the
-  first instants of a copy may come before the reseed;
+  go on alike. Measured ([`e2e/random.sh`](../e2e/random.sh)): in 4 copies of one point, the kernel (`os.urandom`,
+  `uuid4`) gave 4 different values, while OpenSSL's `RAND_bytes` and Python's `random` gave the same value in all 4.
+  Draw from the kernel (`getrandom`, `crypto/rand`) where it matters, or reseed with an after-fork command (below).
+  What is drawn in the first instants of a copy may come before the kernel's reseed;
 - open connections, which are dead in the copy, as it has another address: the program must reconnect;
 - leases, locks, registrations and queue subscriptions the first pod held. A program that registers itself once must
   not be forked;
 - whatever requests the first pod had served before the capture, which is made as soon as it is Ready;
 - the logs: `kubectl logs` on a copy begins with the first pod's lines up to the capture.
+
+**An after-fork command.** `vx-karpenter.dev/after-fork` on the pod template names a command that `vx-kubelet` runs
+with `/bin/sh -c` in each copy, once its readiness probe passes and before the copy is Ready. A program that keeps
+random state of its own can reseed there, for instance on a signal:
+
+```yaml
+metadata:
+  annotations:
+    vx-karpenter.dev/fork: "true"
+    vx-karpenter.dev/after-fork: "kill -USR2 1"   # the program reseeds its PRNG and OpenSSL on SIGUSR2
+```
+
+Until the command exits 0 the copy is not Ready; it is run again at each passing probe, and `AfterForkFailed` is said
+once. A copy that is never Ready is made anew from its image, as above. `AfterForkRan` says it passed. It is not run in
+the pod that was captured, the image needs `/bin/sh`, and it is one call to virtax of at most 30 s. `e2e/random.sh`
+runs such a command in each copy and checks that OpenSSL and Python's `random` then differ in all 4.
 
 The first pod stands still for a moment while it is captured. The image is the point's: a tag that has moved since is
 not pulled until the template changes (`kubectl rollout restart` changes it). Replicas made before the point is there

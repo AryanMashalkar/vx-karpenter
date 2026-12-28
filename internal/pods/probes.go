@@ -191,6 +191,11 @@ func (p *Provider) probe(k string, made uint64, probe *corev1.Probe, liveness bo
 		}
 		switch {
 		case !liveness && successes >= max(1, probe.SuccessThreshold):
+			// A copy is not Ready before its after-fork command has passed.
+			if !p.afterForked(made, pod) {
+				successes = 0
+				break
+			}
 			p.setReadiness(k, made, true)
 			p.warm(k, made)
 		case failures >= max(1, probe.FailureThreshold) && p.reachable():

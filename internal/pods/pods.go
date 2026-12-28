@@ -105,6 +105,8 @@ type Provider struct {
 	copies    map[types.UID]string // pods whose machine was restored, with the point
 	busy      map[types.UID]bool   // pods whose machine is being captured
 	copyReady map[uint64]bool      // restored machines, by number: whether each has been Ready
+	afterFork map[uint64]string    // restored machines, by number, whose after-fork command has not passed yet
+	hookSaid  map[uint64]bool      // restored machines told that their after-fork command failed
 
 	ticks map[types.UID]uint64 // each pod's CPU counter when it was first read; see stats.go
 
@@ -132,6 +134,7 @@ func New(machines Machines, network string, claims Claims) *Provider {
 		capturing: map[virtax.Fork]bool{}, tried: map[types.UID]bool{}, refused: map[types.UID]bool{}, copies: map[types.UID]string{},
 		busy: map[types.UID]bool{}, naps: map[types.UID]nap{}, seen: map[types.UID]time.Time{}, execs: map[types.UID]int{},
 		deleting: map[types.UID]bool{}, ticks: map[types.UID]uint64{}, copyReady: map[uint64]bool{},
+		afterFork: map[uint64]string{}, hookSaid: map[uint64]bool{},
 		LostAfter: lostAfter, now: time.Now, second: time.Second}
 }
 
@@ -358,6 +361,9 @@ func (p *Provider) started(k string, pod *corev1.Pod) {
 	delete(p.copies, pod.UID)
 	if copied {
 		p.copyReady[made] = false
+		if command := pod.Annotations[AfterForkAnnotation]; command != "" {
+			p.afterFork[made] = command
+		}
 	}
 	p.mu.Unlock()
 	if copied {
