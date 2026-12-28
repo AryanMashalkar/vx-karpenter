@@ -26,6 +26,6 @@ of their own, which no pod machine is given.
   does without being sent anything (a timer, a queue it polls while the answers pass no real node) is not seen.
 - Only `restartPolicy: Always`.
 
-**Known failure.** With an AI model server (Kokoro-FastAPI, 1.5 GiB), the first wake answered in 9.52 s and the request
-that woke it the second time failed (`wget: error getting response`). The demo app has not shown this. The cause is not
-found ([tested](tested.md)).
+**Seen once, cause unknown.** With an AI model server (Kokoro-FastAPI, 1.5 GiB), in a run on 25 December, the request
+that woke it the second time failed (`wget: error getting response`). In a run on 28 December all three wakes answered
+([output](../results/fork-2026-12-28-run52256747513.txt)). The demo app has not shown it.

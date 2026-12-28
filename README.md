@@ -2,8 +2,8 @@
 
 ## Your app takes minutes to start. Now copy it in seconds.
 
-An AI speech server takes **4 minutes** to give its first answer. A copy of one that is already running takes
-**10 seconds**. Headstart starts the first replica the slow way, then copies it, warm memory and all, on k3s on
+An AI speech server takes **2 minutes or more** to give its first answer. A copy of one that is already running takes
+**about 5 seconds**. Headstart starts the first replica the slow way, then copies it, warm memory and all, on k3s on
 [virtax](https://docs.virtax.dev). The app is not changed. (Code name in this repository: `vx-karpenter`.)
 
 ![Time-lapse of the replay's race: the forked AI server has answered in 10.17 s while the cold one runs on to 249.79 s](docs/race.webp)
@@ -12,12 +12,15 @@ An AI speech server takes **4 minutes** to give its first answer. A copy of one 
 
 | From `kubectl scale` to the first answer (median of 3) | Cold | **Forked** |
 |---|---|---|
-| [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI), AI text-to-speech on CPU | 249.79 s | **10.17 s** |
-| Spring PetClinic REST, a JVM service | 45.66 s | **7.6 s** |
+| [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI), AI text-to-speech on CPU | 127.52 s | **4.61 s** |
+| Spring PetClinic REST, a JVM service | 21.31 s | **1.4 s** |
 
-Public images, run unmodified, already fetched, on a one-server virtax cluster on a GitHub runner (8 GB). The raw
-output is in the repository: [AI server](results/ai-2026-12-25-run51812761646.txt),
-[PetClinic](results/fork-2026-12-25-run51799489899.txt). To run it yourself: [`fork.yml`](.github/workflows/fork.yml).
+Public images, run unmodified, already fetched, on a one-server virtax cluster on a GitHub runner, 28 December
+([output](results/fork-2026-12-28-run52256747513.txt), [the run](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52256747513),
+[the script](e2e/fork.sh)). Runners differ: on 25 December, a slower one gave the AI server 249.79 s cold and 10.17 s
+forked ([output](results/ai-2026-12-25-run51812761646.txt)). The picture above is drawn from that run.
+
+A hibernated AI server answered a request through its Service in **4.08 s** (median of 3, same run).
 
 **How it works**
 
@@ -27,16 +30,15 @@ output is in the repository: [AI server](results/ai-2026-12-25-run51812761646.tx
 
 ## A traffic spike
 
-The same slow-starting demo app under a sudden load, with a HorizontalPodAutoscaler. Once the autoscaler asks for
-another replica:
+A sudden load, with a HorizontalPodAutoscaler. Once the autoscaler asks for another replica, it is Ready after:
 
 | | Forked | Cold |
 |---|---|---|
-| Added replica Ready | **1.26 s** | 61.60 s |
+| AI speech server ([run](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52260827215), [output](results/scale-ai-2026-12-28-run52260827215.txt)) | **1.25 s** | 35.26 s |
+| Demo app ([run](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52258693966), [output](results/scale-2026-12-28-run52258693966.txt)) | **1.26 s** | 61.60 s |
 
-The autoscaler took about 15 s to notice the load in both. One run each, on a one-server cluster on a GitHub runner
-([output](results/scale-2026-12-28-run52258693966.txt), [the run](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52258693966), [the script](e2e/scale.sh)).
-For this, pods of the virtual node report their CPU and memory to `metrics-server`.
+The autoscaler took about 15 s to notice the load in every case. One run each, on a one-server cluster on a GitHub
+runner. For this, pods of the virtual node report their CPU and memory to `metrics-server`.
 
 See it without a cluster: open `web/dist/replay.html` from a checkout and press "Play".
 

@@ -1,0 +1,8 @@
+# e2e/scale-ai.sh, GitHub Actions run 52260827215, 28 December 2026, commit fde8543. One server, one run each.
+forked: idle, 127m CPU, 1109Mi
+forked: the autoscaler asked for more replicas 15.43 s after the load began
+forked: an added replica was Ready 1.25 s after that
+cold: idle, 6m CPU, 1095Mi
+cold: the autoscaler asked for more replicas 15.11 s after the load began
+cold: an added replica was Ready 35.26 s after that
+PASSED
