@@ -12,3 +12,8 @@ web/node_modules/
 e2e/vx-console
 e2e/console-recording.jsonl
 e2e/console-replay.html
+e2e/fork-results.txt
+e2e/scale-results.txt
+e2e/scale-ai-results.txt
+e2e/random-results.txt
+e2e/stress-results.txt
