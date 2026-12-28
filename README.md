@@ -1,26 +1,33 @@
-# Mitosis: Kubernetes pods that divide instead of booting
+# Headstart: new Kubernetes replicas start warm
 
 ## Your app takes minutes to start. Now copy it in seconds.
 
-**An AI speech server: 4 minutes to its first answer from cold, 10 seconds as a copy.** For teams whose pods are slow to
-warm up: they load, compute or compile before they can serve, and every new replica does it all again. Mitosis starts one
-the slow way, then copies it, warm memory and all. It runs on k3s on [virtax](https://docs.virtax.dev). The repository and
-code name is `vx-karpenter`.
+An AI speech server takes **4 minutes** to give its first answer. A copy of one that is already running takes
+**10 seconds**. Headstart starts the first replica the slow way, then copies it, warm memory and all, on k3s on
+[virtax](https://docs.virtax.dev). The app is not changed. (Code name in this repository: `vx-karpenter`.)
 
 ![Time-lapse of the replay's race: the forked AI server has answered in 10.17 s while the cold one runs on to 249.79 s](docs/race.webp)
 
-*Time-lapse, drawn from the measured times: real time until the copy is up, then 40× faster. The flight and glow are illustration.*
+*Time-lapse drawn from the measured times. The flight and glow are illustration.*
 
-**From `kubectl scale` to the first answered request**, median of 3 runs, one replica:
-
-| Public image, run unmodified | Cold | **Forked** |
+| From `kubectl scale` to the first answer (median of 3) | Cold | **Forked** |
 |---|---|---|
-| [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI), AI text-to-speech on CPU | 249.79 s (232 to 259) | **10.17 s** (9.7 to 10.3) |
-| Spring PetClinic REST, a JVM service | 45.66 s (40 to 47) | **7.6 s** (3.9 to 9.1) |
+| [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI), AI text-to-speech on CPU | 249.79 s | **10.17 s** |
+| Spring PetClinic REST, a JVM service | 45.66 s | **7.6 s** |
 
-The image was already fetched, so cold is a start, not a download. The AI server had 2 CPUs and 1.5 GiB
-([run 51812761646](results/ai-2026-12-25-run51812761646.txt), on its own branch with only its sections);
-PetClinic is from [run 51799489899](results/fork-2026-12-25-run51799489899.txt).
+Public images, run unmodified, already fetched, on a one-server virtax cluster on a GitHub runner (8 GB). The raw
+output is in the repository: [AI server](results/ai-2026-12-25-run51812761646.txt),
+[PetClinic](results/fork-2026-12-25-run51799489899.txt). To run it yourself: [`fork.yml`](.github/workflows/fork.yml).
+
+**How it works**
+
+1. Annotate a Deployment's pod template `vx-karpenter.dev/fork: "true"`.
+2. The first replica to pass its `readinessProbe` is captured, memory and disk, as a virtax point.
+3. Replicas made after that are restored from the point. They carry on where it was instead of starting up.
+
+See it without a cluster: open `web/dist/replay.html` from a checkout and press "Play".
+
+## More measurements
 
 The demo app of this repository, Ready after the scale: **1.72 s forked, 56.82 s cold**.
 
@@ -43,12 +50,6 @@ taken 265 MiB and 4 cold replicas 1558 MiB ([a later run](results/fork-2026-12-2
 such replica grew the host's disk use by 57 MiB; its effect on available memory was too small to read) and the first
 replica of each.
 
-**How it works**
-
-1. Annotate a Deployment's pod template `vx-karpenter.dev/fork: "true"`.
-2. The first replica to pass its `readinessProbe` is captured, memory and disk, as a virtax point.
-3. Replicas made after that are restored from the point: they carry on where it was instead of starting up.
-
 ## And we changed virtax itself
 
 virtax waits for all of a machine's memory before it runs it. [Our patch](virtax-change/README.md) runs it while the
@@ -66,12 +67,11 @@ section are from stock virtax. [Details, limits and licence](virtax-change/READM
 ## Try it
 
 ```sh
-# 1. No cluster: open web/dist/replay.html from a checkout in a browser, and press "Play".
-kubectl apply -f deploy/install.yaml -f deploy/storage.yaml   # 2. on k3s on virtax, after the secret in "Quickstart"
-# 3. In a Deployment's pod template: annotation vx-karpenter.dev/fork: "true", nodeName: virtax, its toleration,
+kubectl apply -f deploy/install.yaml -f deploy/storage.yaml   # on k3s on virtax, after the secret in "Quickstart"
+# In a Deployment's pod template: annotation vx-karpenter.dev/fork: "true", nodeName: virtax, its toleration,
 #    and a readinessProbe that says when the app is warm (below).
-kubectl scale deployment NAME --replicas 5                    # 4. once the first is Ready and has its point
-kubectl get events --field-selector reason=Forked             # 5. the replicas that were restored, not started
+kubectl scale deployment NAME --replicas 5                    # once the first is Ready and has its point
+kubectl get events --field-selector reason=Forked             # the replicas that were restored, not started
 ```
 
 ```yaml

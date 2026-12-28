@@ -1,4 +1,4 @@
-# Mitosis: pods as machines (`vx-kubelet`)
+# Headstart: pods as machines (`vx-kubelet`)
 
 ```sh
 kubectl apply -f deploy/install.yaml -f deploy/storage.yaml

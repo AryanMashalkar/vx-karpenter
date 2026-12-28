@@ -31,7 +31,7 @@ Every checksum matched.
 An experiment, not for production. Not tested: a pool or worker failing while memory is arriving, moves between
 workers, more than one worker, arm64. In one run with 32 pieces in flight (not the default 8), a machine stopped
 answering after a wake; why is not known. It does not speed up a fork on the worker that already holds the memory, so
-Mitosis's forks on one server are no faster with it (its tests pass on it).
+Headstart's forks on one server are no faster with it (its tests pass on it).
 
 ## Licence
 

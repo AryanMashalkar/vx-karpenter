@@ -1,4 +1,4 @@
-# Mitosis: sleeping pods
+# Headstart: sleeping pods
 
 A pod annotated `vx-karpenter.dev/sleep-after: "30s"` (at least 5s) is hibernated once nothing has been sent to it for
 that long, and woken by what is sent to it next. It needs `kubectl apply -f deploy/sleep.yaml`.

@@ -352,7 +352,7 @@ export function createRace({ reduced = false, onTour, onClose }) {
     left.el.hidden = right.el.hidden = f.act === 'sleep';
     middle.el.hidden = f.act !== 'sleep';
     const from = f.act === 'ai' ? data.ai : data;
-    set(which, `Mitosis · measured · run ${from.run} · ${from.date}`);
+    set(which, `Headstart · measured · run ${from.run} · ${from.date}`);
     const app = { ai: 'AI text-to-speech server (Kokoro-FastAPI)', app: 'Spring PetClinic REST' }[f.act] ?? 'demo app';
     set(what, ` one-server virtax on a GitHub runner${f.act === 'ai' ? '' : ', 8 GB'} · ${app}`);
     if (f.act !== 'sleep' && f.act !== 'memory') {

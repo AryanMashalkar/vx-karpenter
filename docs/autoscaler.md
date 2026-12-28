@@ -1,4 +1,4 @@
-# Mitosis: the autoscaler (`vx-karpenter`)
+# Headstart: the autoscaler (`vx-karpenter`)
 
 ```sh
 go mod download

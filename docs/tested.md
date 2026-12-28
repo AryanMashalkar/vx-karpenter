@@ -1,4 +1,4 @@
-# Mitosis: tests and numbers
+# Headstart: tests and numbers
 
 Unit tests: `go test ./internal/... ./cmd/...`, and `npm test` in `web/`.
 
