@@ -22,6 +22,10 @@ forked ([output](results/ai-2026-12-25-run51812761646.txt)). The picture above i
 
 A hibernated AI server answered a request through its Service in **4.08 s** (median of 3, same run).
 
+**Rerun it yourself:** [fork this repository](https://github.com/AryanMashalkar/vx-karpenter/fork), turn on Actions in
+your copy, then press "Run workflow" on `fork` (the table above), `scale-ai` or `scale` (the traffic spike). Each builds
+a one-server virtax cluster on a GitHub runner. No secrets are needed, and your times will differ with the runner.
+
 **How it works**
 
 1. Annotate a Deployment's pod template `vx-karpenter.dev/fork: "true"`.
