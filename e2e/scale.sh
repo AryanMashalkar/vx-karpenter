@@ -110,6 +110,9 @@ run() { # app, annotations, what it is called
   until_ok 600 one_ready "$1" || fail "the first $3 replica is not Ready"
   [[ -z $2 ]] || until_ok 300 pointed || fail "no point was captured"
   until_ok 180 measured "$1" || fail "no metrics for the $3 replica"
+  # The warm-up's own CPU must be out of the readings, or the autoscaler scales on it and not on the load.
+  idle() { [[ $(kubectl top pod -l "app=$1" --no-headers | awk '{sub("m","",$2); print $2}') -lt 300 ]]; }
+  until_ok 300 idle "$1" || fail "the $3 replica does not come to rest: $(kubectl top pod -l "app=$1")"
   say "$3: idle, $(kubectl top pod -l "app=$1" --no-headers | awk '{print $2" CPU, "$3}')"
   kubectl autoscale deployment "$1" --cpu=50% --min=1 --max=4 >/dev/null
   t=$(now)
