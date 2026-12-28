@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Headstart: a traffic spike</title>
+<style>
+ body{margin:0;background:#0a1224;color:#eef5ff;font:16px/1.5 system-ui,sans-serif}
+ main{max-width:760px;margin:0 auto;padding:40px 20px}
+ h1{color:#8fe6ff;margin:0 0 6px}h2{font-size:18px;margin:34px 0 10px}
+ .row{display:grid;grid-template-columns:70px 1fr 90px;gap:12px;align-items:center;margin:8px 0}
+ .track{background:#16213d;border-radius:6px;height:22px;overflow:hidden}
+ .bar{height:100%;width:0;background:#ffb257}.forked .bar{background:#8fe6ff}
+ b{font-variant-numeric:tabular-nums;text-align:right}
+ button{font:inherit;font-weight:700;padding:8px 18px;border:0;border-radius:8px;background:#ffd27a;color:#0a1224;cursor:pointer}
+ p,small{color:#c8d8f0}a{color:#8fe6ff}
+</style>
+<main>
+ <h1>A traffic spike</h1>
+ <p>The autoscaler has just asked for one more replica. How long until it is Ready? Bars run in real time.</p>
+ <button id="play">Play</button>
+ <div id="apps"></div>
+ <p><small>Measured on a one-server virtax cluster on a GitHub runner, 28 December 2026, one run each. The autoscaler
+ took about 15 s to notice the load before this, forked or cold. Raw output and scripts:
+ <a href="https://github.com/AryanMashalkar/vx-karpenter#a-traffic-spike">README</a>.</small></p>
+</main>
+<script>
+ const runs = [['AI speech server', 1.25, 35.26], ['Demo app', 1.26, 61.60]];
+ const bars = [];
+ for (const [name, forked, cold] of runs) {
+  const h = document.createElement('h2'); h.textContent = name; apps.append(h);
+  for (const [kind, s] of [['Forked', forked], ['Cold', cold]]) {
+   const row = document.createElement('div'); row.className = 'row ' + kind.toLowerCase();
+   row.innerHTML = `<span>${kind}</span><div class="track"><div class="bar"></div></div><b>${s.toFixed(2)} s</b>`;
+   apps.append(row); bars.push({ s, longest: cold, bar: row.querySelector('.bar'), time: row.querySelector('b') });
+  }
+ }
+ let frame;
+ play.onclick = () => {
+  cancelAnimationFrame(frame);
+  const start = performance.now();
+  const step = (now) => {
+   const t = (now - start) / 1000;
+   for (const b of bars) {
+    b.bar.style.width = 100 * Math.min(t, b.s) / b.longest + '%';
+    b.time.textContent = Math.min(t, b.s).toFixed(2) + ' s';
+   }
+   if (bars.some((b) => t < b.s)) frame = requestAnimationFrame(step);
+  };
+  frame = requestAnimationFrame(step);
+ };
+</script>
+</html>

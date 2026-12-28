@@ -40,7 +40,7 @@ A sudden load, with a HorizontalPodAutoscaler. Once the autoscaler asks for anot
 The autoscaler took about 15 s to notice the load in every case. One run each, on a one-server cluster on a GitHub
 runner. For this, pods of the virtual node report their CPU and memory to `metrics-server`.
 
-See it without a cluster: open `web/dist/replay.html` from a checkout and press "Play".
+See it without a cluster: from a checkout, open `web/dist/replay.html` (the race) or `web/spike.html` (the spike) and press "Play".
 
 ## More measurements
 
