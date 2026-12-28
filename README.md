@@ -219,12 +219,11 @@ gets its join token and how `kubectl exec` works.
 
 ## Quickstart
 
-The image holds both programs. It is published as `ghcr.io/aryanmashalkar/vx-kubelet` once this repository is public;
-until then, build it and push it where your cluster can pull it.
+The image holds both programs. It is public, as `ghcr.io/aryanmashalkar/vx-kubelet:latest`, and pulls without a
+login. To use your own build instead: `docker build -t REGISTRY/vx-kubelet . && docker push REGISTRY/vx-kubelet`, then
+`sed -i 's|ghcr.io/aryanmashalkar/vx-kubelet:latest|REGISTRY/vx-kubelet|' deploy/install.yaml deploy/karpenter.yaml`.
 
 ```sh
-docker build -t REGISTRY/vx-kubelet . && docker push REGISTRY/vx-kubelet
-sed -i 's|ghcr.io/aryanmashalkar/vx-kubelet:latest|REGISTRY/vx-kubelet|' deploy/install.yaml deploy/karpenter.yaml
 kubectl create namespace vx-system
 kubectl create secret generic virtax -n vx-system --from-literal=api=https://NAME --from-literal=key=API_KEY \
   --from-literal=network=NETWORK_ID --from-file=ca=ca.pem
