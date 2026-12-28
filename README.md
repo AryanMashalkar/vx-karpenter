@@ -25,6 +25,19 @@ output is in the repository: [AI server](results/ai-2026-12-25-run51812761646.tx
 2. The first replica to pass its `readinessProbe` is captured, memory and disk, as a virtax point.
 3. Replicas made after that are restored from the point. They carry on where it was instead of starting up.
 
+## A traffic spike
+
+The same slow-starting demo app under a sudden load, with a HorizontalPodAutoscaler. Once the autoscaler asks for
+another replica:
+
+| | Forked | Cold |
+|---|---|---|
+| Added replica Ready | **1.26 s** | 61.60 s |
+
+The autoscaler took about 15 s to notice the load in both. One run each, on a one-server cluster on a GitHub runner
+([output](results/scale-2026-12-28-run52258693966.txt), [the run](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52258693966), [the script](e2e/scale.sh)).
+For this, pods of the virtual node report their CPU and memory to `metrics-server`.
+
 See it without a cluster: open `web/dist/replay.html` from a checkout and press "Play".
 
 ## More measurements

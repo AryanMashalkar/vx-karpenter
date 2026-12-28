@@ -34,7 +34,9 @@ Pods as machines:
 - A deleted pod's machine is asked to stop and has `terminationGracePeriodSeconds` (or the deletion's own grace, at
   least 1 second) before virtax ends it. `vx-kubelet` waits meanwhile, so many slow deletions delay others. A machine
   whose pod is no longer known gets virtax's 10 seconds.
-- `kubectl attach`, `kubectl port-forward` and pod metrics are not built.
+- `kubectl attach` and `kubectl port-forward` are not built.
+- Pod CPU and memory are read by running `cat` in the machine at each scrape: an image without it has no metrics. The
+  memory figure includes the machine's own kernel. A token is accepted for `/metrics/resource` only.
 - virtax does not report how a machine's program ended, so a job's command is run by `/bin/sh`, which keeps the exit
   code (and hands SIGTERM on). A job that gives no command, or whose image has no shell, is reported Failed
   (ExitCodeUnknown).
