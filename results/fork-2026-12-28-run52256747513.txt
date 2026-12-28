@@ -41,6 +41,8 @@ ai run 2: cold, first answer after kubectl scale: 129.41 s
 ai run 2: first answer after kubectl scale: cold 129.41 s, forked 4.42 s
 ai run 3: cold, first answer after kubectl scale: 127.52 s
 ai run 3: first answer after kubectl scale: cold 127.52 s, forked 5.19 s
+ai, kubectl scale to first answer, cold: median 127.52 s, range 114.93 to 129.41 s over 3 runs (114.93 129.41 127.52)
+ai, kubectl scale to first answer, forked: median 4.61 s, range 4.42 to 5.19 s over 3 runs (4.61 4.42 5.19)
 ai first answer: PASSED
 petclinic run 1: cold, first answer after kubectl scale: 24.45 s
 petclinic run 1: first answer after kubectl scale: cold 24.45 s, forked 4.53 s
@@ -54,4 +56,6 @@ petclinic first answer: PASSED
 ai wake 1: the hibernated replica dozing-c887bd5c-d84bz was sent a request and answered in 4.11 s: a WAV of 138734 bytes
 ai wake 2: the hibernated replica dozing-c887bd5c-d84bz was sent a request and answered in 3.95 s: a WAV of 138706 bytes
 ai wake 3: the hibernated replica dozing-c887bd5c-d84bz was sent a request and answered in 4.08 s: a WAV of 138704 bytes
+ai, request to a hibernated replica (woken, not started from zero replicas) to its answer: median 4.08 s, range 3.95 to 4.11 s over 3 runs (4.11 3.95 4.08)
+ai, for comparison, cold from kubectl scale to first answer: median 127.52 s
 ai wake: PASSED
