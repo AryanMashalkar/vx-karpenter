@@ -1,30 +1,39 @@
 # Headstart: new Kubernetes replicas start warm
 
-## Your app takes minutes to start. Now copy it in seconds.
+For teams whose replicas take minutes to warm up, such as AI model servers and JVM services: when traffic jumps, the
+new replicas are still loading while the spike goes on.
 
-An AI speech server takes **2 minutes or more** to give its first answer. A copy of one that is already running takes
-**about 5 seconds**. Headstart starts the first replica the slow way, then copies it, warm memory and all, on k3s on
-[virtax](https://docs.virtax.dev). The app is not changed. (Code name in this repository: `vx-karpenter`.)
+Headstart starts the first replica the slow way, then **forks** it: later replicas are copies of the warm one, memory
+and all, made from a [virtax](https://docs.virtax.dev) point. The app is not changed.
+
+```
+first replica (cold, once) --Ready--> point: its memory and disk --restore--> replica 2, 3, 4 ... (warm, in seconds)
+```
+
+| Median of 3 runs, on a one-server virtax cluster on a GitHub runner | Cold | **Forked** |
+|---|---|---|
+| [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) (AI text-to-speech on CPU): `kubectl scale` to first answer ([run](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52256747513), [output](results/fork-2026-12-28-run52256747513.txt)) | 127.52 s | **4.61 s** |
+| [Spring PetClinic REST](https://github.com/spring-petclinic/spring-petclinic-rest) (JVM): `kubectl scale` to first answer (same run) | 21.31 s | **1.4 s** |
+| Traffic spike, AI server: autoscaler asks, to the new replica Ready ([runs](#a-traffic-spike)) | 35.26 s | **1.45 s** |
+| Traffic spike, demo app: autoscaler asks, to the new replica Ready ([runs](#a-traffic-spike)) | 61.60 s | **1.26 s** |
+
+**We also changed virtax itself.** [Our patch](virtax-change/README.md) runs a machine while its memory is still
+arriving: a 2 GB machine wakes to its first command in **1.45 s instead of 11.87 s** (median, 15 and 3 wakes,
+[run](virtax-change/results/run51868195856.txt)). It does not speed up the forks above on one server.
+
+**Found on the way:** copies of one point draw the same OpenSSL (`RAND_bytes`) and Python `random` values; only the
+kernel's generator is reseeded. A new annotation, `vx-karpenter.dev/after-fork`, runs a command in each copy before it
+is Ready so the app can reseed. With it, all 4 copies differ ([before](results/random-2026-12-28-run52300514262.txt),
+[after](results/random-2026-12-28-run52315364419.txt), [how](docs/forking.md#an-after-fork-command)).
 
 ![Time-lapse of the replay's race: the forked AI server has answered in 10.17 s while the cold one runs on to 249.79 s](docs/race.webp)
 
-*Time-lapse drawn from the measured times. The flight and glow are illustration.*
-
-| From `kubectl scale` to the first answer (median of 3) | Cold | **Forked** |
-|---|---|---|
-| [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI), AI text-to-speech on CPU | 127.52 s | **4.61 s** |
-| Spring PetClinic REST, a JVM service | 21.31 s | **1.4 s** |
-
-Public images, run unmodified, already fetched, on a one-server virtax cluster on a GitHub runner, 28 December
-([output](results/fork-2026-12-28-run52256747513.txt), [the run](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52256747513),
-[the script](e2e/fork.sh)). Runners differ: on 25 December, a slower one gave the AI server 249.79 s cold and 10.17 s
-forked ([output](results/ai-2026-12-25-run51812761646.txt)). The picture above is drawn from that run.
-
-A hibernated AI server answered a request through its Service in **4.08 s** (median of 3, same run).
+*Time-lapse drawn from a slower runner's run of 25 December, one run: 249.79 s cold, 10.17 s forked
+([output](results/ai-2026-12-25-run51812761646.txt)). The flight and glow are illustration.*
 
 **Rerun it yourself:** [fork this repository](https://github.com/AryanMashalkar/vx-karpenter/fork), turn on Actions in
-your copy, then press "Run workflow" on `fork` (the table above), `scale-ai` or `scale` (the traffic spike). Each builds
-a one-server virtax cluster on a GitHub runner. No secrets are needed, and your times will differ with the runner.
+your copy, then press "Run workflow" on `fork` (the first two rows), `scale-ai` or `scale` (the spike). Each builds a
+one-server virtax cluster on a GitHub runner. No secrets are needed. Runners differ, so your times will too.
 
 **How it works**
 
@@ -32,56 +41,73 @@ a one-server virtax cluster on a GitHub runner. No secrets are needed, and your 
 2. The first replica to pass its `readinessProbe` is captured, memory and disk, as a virtax point.
 3. Replicas made after that are restored from the point. They carry on where it was instead of starting up.
 
+The repository is called `vx-karpenter` because it began as a [Karpenter](https://karpenter.sh) provider for virtax
+(see [the rest](#the-rest-of-the-repository)); Headstart is its pod-forking part.
+
+**A copy shares the first pod's memory: its secrets, keys, tokens and anything the app loaded.** Read
+[When not to use this](#when-not-to-use-this) first.
+
 ## A traffic spike
 
 A sudden load, with a HorizontalPodAutoscaler. Once the autoscaler asks for another replica, it is Ready after:
 
-| | Forked | Cold |
-|---|---|---|
-| AI speech server ([run](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52260827215), [output](results/scale-ai-2026-12-28-run52260827215.txt)) | **1.25 s** | 35.26 s |
-| Demo app ([run](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52258693966), [output](results/scale-2026-12-28-run52258693966.txt)) | **1.26 s** | 61.60 s |
+| Run (one server, GitHub runner, 28 December) | AI server, forked | AI server, cold | Demo app, forked | Demo app, cold |
+|---|---|---|---|---|
+| 1 ([AI](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52260827215), [output](results/scale-ai-2026-12-28-run52260827215.txt); [demo](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52258693966), [output](results/scale-2026-12-28-run52258693966.txt)) | 1.25 s | 35.26 s | 1.26 s | 61.60 s |
+| 2 ([AI](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52300419411), [output](results/scale-ai-2026-12-28-run52300419411.txt); [demo](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52300416262), [output](results/scale-2026-12-28-run52300416262.txt)) | 1.65 s | 50.21 s | 1.21 s | 52.12 s |
+| 3 ([AI](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52313697867), [output](results/scale-ai-2026-12-28-run52313697867.txt); [demo](https://github.com/AryanMashalkar/vx-karpenter/actions/runs/52313701586), [output](results/scale-2026-12-28-run52313701586.txt)) | 1.45 s | 32.71 s | 1.53 s | 62.93 s |
+| **Median of 3** | **1.45 s** | 35.26 s | **1.26 s** | 61.60 s |
 
-The autoscaler took about 15 s to notice the load in every case. One run each, on a one-server cluster on a GitHub
-runner. For this, pods of the virtual node report their CPU and memory to `metrics-server`.
+The autoscaler took about 15 s to notice the load in every run, forked or cold. For this, pods of the virtual node
+report their CPU and memory to `metrics-server`.
 
-See it without a cluster: from a checkout, open `web/dist/replay.html` (the race) or `web/spike.html` (the spike) and press "Play".
+See it without a cluster: from a checkout, open `web/dist/replay.html` (the race) or `web/spike.html` (the spike) and
+press "Play".
 
 ## More measurements
 
-The demo app of this repository, Ready after the scale: **1.72 s forked, 56.82 s cold**.
+All from [run 52256747513](results/fork-2026-12-28-run52256747513.txt), 28 December, one server unless said:
 
-Second, a burst of 4 more replicas at once (one run). The cold figure is **four CPU-bound warm-ups sharing one
-server**, not what one cold start takes:
+- The repository's demo app ([`vx-warm`](cmd/vx-warm), builds a search index in memory before it is Ready), one
+  replica: **1.66 s forked, 31.93 s cold** (median of 3).
+- A burst of 11 more demo replicas at once (one run): all Ready in **2.54 s forked, 207.43 s cold**. The cold figure is
+  eleven CPU-bound warm-ups sharing one server, not what one cold start takes.
+- Host memory those 11 took (one run): **253 MiB forked (23 a replica), 4274 MiB cold (389 a replica)**; after 200
+  requests to each, 295 MiB forked. The first replica and the point are not counted.
+- A point of one replica cost 117 MiB of host disk and 26 MiB of available memory (one run).
+- A hibernated AI server answered a request through its Service in **4.08 s** (median of 3).
+- PetClinic's copy gave the same list of 6 vets as the pod it was forked from.
 
-| 4 more replicas | Forked | Cold |
-|---|---|---|
-| All Ready | 2.80 s | 221.42 s |
-| Host memory they took, after 200 queries each ([later run](results/fork-2026-12-25-run51788550432.txt)) | 265 MiB (66 a replica) | 1558 MiB (389 a replica) |
-| Host memory they took, right after, idle (49 to 100 MiB forked over 5 runs) | 58 MiB (14 a replica) | 1537 MiB (384 a replica) |
-
-A sleeping pod answered a request through its Service in **1.03 s** (awake: under 0.01 s, median of 5).
-
-Measured by [`e2e/fork.sh`](e2e/fork.sh), [run 51784570124](results/fork-2026-12-25-run51784570124.txt), 25 December 2026, on a **one-server virtax cluster
-on a GitHub runner** (8 GB). The demo app ([`vx-warm`](cmd/vx-warm)) builds a search index in memory before it is Ready.
-PetClinic's copy gave the same list of 6 vets as the pod it was forked from. The memory figure is for the demo app: the fall in the host's available memory while the
-replicas are idle; a copy takes more as it writes to the memory it shares: after 200 queries each, the 4 copies had
-taken 265 MiB and 4 cold replicas 1558 MiB ([a later run](results/fork-2026-12-25-run51788550432.txt)). It excludes the point itself (a point of one
-such replica grew the host's disk use by 57 MiB; its effect on available memory was too small to read) and the first
-replica of each.
+Older runs of 25 December, on a slower runner, are in [Tests and numbers](docs/tested.md) and `results/`.
 
 ## And we changed virtax itself
 
 virtax waits for all of a machine's memory before it runs it. [Our patch](virtax-change/README.md) runs it while the
-memory is still arriving:
+memory is still arriving ([run 51868195856](virtax-change/results/run51868195856.txt), one server, GitHub runner,
+virtax 0.1.21):
 
 | A machine holding 2 GB | Stock virtax | **Changed** |
 |---|---|---|
-| Wake from hibernation to first command | 11.87 s | **1.45 s** |
-| Start from a point to first command | 11.57 s | **1.39 s** |
+| Wake from hibernation to first command (median) | 11.87 s (3 wakes) | **1.45 s** (15 wakes) |
+| Start from a point to first command | 11.57 s (one) | **1.39 s** (median of 4) |
 
-Measured on a one-server cluster on a GitHub runner; all memory checksums matched. It is experimental, and hibernating
-right after a wake gets slower (36 s). It does not make the forks above faster on one server. The numbers above this
-section are from stock virtax. [Details, limits and licence](virtax-change/README.md).
+All memory checksums matched. It is experimental, and hibernating right after a wake gets slower (35.75 s against
+0.34 s). It does not make the forks above faster on one server, because the worker already holds the memory; the
+numbers above this section are from stock virtax. [Details, limits and licence](virtax-change/README.md).
+[Early Riser](https://github.com/edycutjong/earlyriser), another entry in the same hackathon, works on the same idea of
+letting a virtax machine run before its memory has arrived.
+
+## When not to use this
+
+- **The memory must not be copied.** A copy has the first pod's memory: secrets, keys, tokens, sessions and
+  seeded random state. Use the after-fork command to reseed, and draw from the kernel where randomness matters.
+- **The app registers itself once at start**, holds a lease or lock, or keeps a queue subscription: every copy would
+  hold the same one.
+- **Untrusted images.** Every pod on the virtual node can read one shared token for the relay that carries traffic to
+  Services, so any such pod can reach any Service in the cluster, whatever NetworkPolicy says.
+- **More than one server, arm64, or a cluster that is not k3s.** It has only run on a one-server virtax cluster.
+- **The app warms up in under a few seconds**, or takes longer than 10 minutes to be Ready (it is not captured then).
+- **It needs a GPU, volumes, init containers or more than one container.** Those pods are refused and start cold.
 
 ## Try it
 
@@ -130,13 +156,10 @@ Restoring warm processes is not new, and others do it on Kubernetes:
 What is different here is only that the unit is a whole machine: the application is not changed and needs no
 checkpoint support, and it runs on a cluster you operate. The price is that it needs virtax.
 
-**Know before you use it** (details in [Forked pods](docs/forking.md) and [Limits](docs/limits.md)):
-
-- **A clone has the first pod's memory, secrets included.** Keys, tokens and seeded random state are copied.
-- **Security:** an admission policy in `deploy/install.yaml` lets only the ReplicaSet controller make pods that ask to
-  be forked, so creating pods is not enough to be handed a replica's memory. Who may edit the Deployment, `exec` into a
-  replica or change the policy still can read it. [What it covers](docs/forking.md).
-- x86-64 and k3s only, and run on a one-server virtax cluster only. It is off unless a pod asks for it.
+**Know before you use it** (details in [Forked pods](docs/forking.md) and [Limits](docs/limits.md)): an admission
+policy in `deploy/install.yaml` lets only the ReplicaSet controller make pods that ask to be forked, so creating pods
+is not enough to be handed a replica's memory. Who may edit the Deployment, `exec` into a replica or change the policy
+still can read it. It is off unless a pod asks for it.
 
 ## The rest of the repository
 
@@ -213,6 +236,18 @@ out `ca` unless virtax's own CA signed the certificate. Add `--from-literal=clus
 this cluster's machines, disks and ports carry on virtax; without it the UID of the `kube-system` namespace is used.
 
 Then [install pods as machines](docs/pods.md), or [the autoscaler](docs/autoscaler.md).
+
+Tested with virtax 0.1.25 (the Headstart numbers; the patch was measured on 0.1.21) and k3s v1.37.4+k3s1, as
+`e2e/lib.sh` sets it. The workflows install the latest virtax release.
+
+**Uninstall:** delete the Deployments that fork first, so that `vx-kubelet` removes their points with their last
+pods, then the manifests. Check virtax for anything left, and remove it there.
+
+```sh
+kubectl delete deployment NAME                     # each forked Deployment; its point goes with its last pod
+kubectl delete -f deploy/storage.yaml -f deploy/install.yaml   # and deploy/karpenter.yaml if you installed it
+vx machine list; vx point list                     # anything left of this cluster
+```
 
 ## Layout
 

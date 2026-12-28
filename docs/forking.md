@@ -71,7 +71,9 @@ kernel's random generator is reseeded. Everything in memory is the first pod's:
 - whatever requests the first pod had served before the capture, which is made as soon as it is Ready;
 - the logs: `kubectl logs` on a copy begins with the first pod's lines up to the capture.
 
-**An after-fork command.** `vx-karpenter.dev/after-fork` on the pod template names a command that `vx-kubelet` runs
+### An after-fork command
+
+`vx-karpenter.dev/after-fork` on the pod template names a command that `vx-kubelet` runs
 with `/bin/sh -c` in each copy, once its readiness probe passes and before the copy is Ready. A program that keeps
 random state of its own can reseed there, for instance on a signal:
 
