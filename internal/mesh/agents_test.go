@@ -3,6 +3,7 @@ package mesh
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,6 +28,12 @@ func TestARunningAgentIsKeptWhenItIsTheSameAndReplacedWhenNot(t *testing.T) {
 	go func() { old.Wait(); close(ended) }()
 	t.Cleanup(func() { old.Process.Kill(); <-ended })
 
+	// Start can return a moment before /proc shows the new program's arguments and environment.
+	for end := time.Now().Add(5 * time.Second); read(old.Process.Pid, "environ") == "" || !strings.HasPrefix(read(old.Process.Pid, "cmdline"), "/.vx-mesh"); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the stand-in did not start")
+		}
+	}
 	if running, err := Replace(old.Args, "secret"); err != nil || !running {
 		t.Fatal("the same agent was not taken for one", running, err)
 	}
