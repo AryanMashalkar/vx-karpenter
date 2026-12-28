@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,5 +85,27 @@ func TestTheServingCertificateIsSignedByTheCluster(t *testing.T) {
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])
 	if err != nil || len(leaf.IPAddresses) != 1 || leaf.IPAddresses[0].String() != "10.42.0.9" {
 		t.Fatal(leaf.IPAddresses, err)
+	}
+}
+
+// metrics-server may read the node's metrics with no more right than a kubelet would ask of it.
+func TestMetricsAreReadWithTheRightToReadMetrics(t *testing.T) {
+	k := fake.NewClientset()
+	k.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
+		r := review.Spec.ResourceAttributes
+		review.Status.Allowed = r.Verb == "get" && r.Subresource == "metrics"
+		return true, review, nil
+	})
+	h := Authorize(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), k, "virtax")
+	for request, want := range map[string]int{"GET /metrics/resource": 200, "GET /containerLogs/a/b/c": 403, "POST /metrics/resource": 403} {
+		method, path, _ := strings.Cut(request, " ")
+		r := httptest.NewRequest(method, path, nil)
+		r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{Subject: pkix.Name{CommonName: "metrics-server"}}}}}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s: %d, want %d", request, w.Code, want)
+		}
 	}
 }

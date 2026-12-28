@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	dto "github.com/prometheus/client_model/go"
 	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
 	"github.com/virtual-kubelet/virtual-kubelet/node/api"
 	"github.com/virtual-kubelet/virtual-kubelet/node/nodeutil"
@@ -107,6 +106,8 @@ type Provider struct {
 	busy      map[types.UID]bool   // pods whose machine is being captured
 	copyReady map[uint64]bool      // restored machines, by number: whether each has been Ready
 
+	ticks map[types.UID]uint64 // each pod's CPU counter when it was first read; see stats.go
+
 	// Of sleeping.
 	naps      map[types.UID]nap
 	seen      map[types.UID]time.Time // when a pod was last busy
@@ -130,7 +131,7 @@ func New(machines Machines, network string, claims Claims) *Provider {
 		discard: map[string]bool{}, missing: map[types.UID]time.Time{}, made: map[string]uint64{}, leftover: map[string]bool{},
 		capturing: map[virtax.Fork]bool{}, tried: map[types.UID]bool{}, refused: map[types.UID]bool{}, copies: map[types.UID]string{},
 		busy: map[types.UID]bool{}, naps: map[types.UID]nap{}, seen: map[types.UID]time.Time{}, execs: map[types.UID]int{},
-		deleting: map[types.UID]bool{}, copyReady: map[uint64]bool{},
+		deleting: map[types.UID]bool{}, ticks: map[types.UID]uint64{}, copyReady: map[uint64]bool{},
 		LostAfter: lostAfter, now: time.Now, second: time.Second}
 }
 
@@ -961,11 +962,6 @@ func (p *Provider) AttachToContainer(context.Context, string, string, string, ap
 
 // GetStatsSummary is not built yet.
 func (p *Provider) GetStatsSummary(context.Context) (*statsv1alpha1.Summary, error) {
-	return nil, errNotBuilt
-}
-
-// GetMetricsResource is not built yet.
-func (p *Provider) GetMetricsResource(context.Context) ([]*dto.MetricFamily, error) {
 	return nil, errNotBuilt
 }
 

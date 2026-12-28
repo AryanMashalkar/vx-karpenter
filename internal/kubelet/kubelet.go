@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -31,9 +32,14 @@ func Authorize(next http.Handler, client kubernetes.Interface, node string) http
 			return
 		}
 		user := r.TLS.VerifiedChains[0][0].Subject
+		// As a kubelet does: reading metrics takes the right to read metrics, anything else the right to the node.
+		verb, part := "create", "proxy"
+		if r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == "/metrics/resource" {
+			verb, part = "get", "metrics"
+		}
 		review, err := client.AuthorizationV1().SubjectAccessReviews().Create(r.Context(), &authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{User: user.CommonName, Groups: user.Organization,
-				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "create", Resource: "nodes", Subresource: "proxy", Name: node}},
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: verb, Resource: "nodes", Subresource: part, Name: node}},
 		}, metav1.CreateOptions{})
 		if err != nil {
 			http.Error(w, "asking whether this is allowed: "+err.Error(), http.StatusInternalServerError)
