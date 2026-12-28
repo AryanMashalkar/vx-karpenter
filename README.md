@@ -18,7 +18,7 @@ first replica (cold, once) --Ready--> point: its memory and disk --restore--> re
 | Traffic spike, demo app: autoscaler asks, to the new replica Ready ([runs](#a-traffic-spike)) | 61.60 s | **1.26 s** |
 
 **We also changed virtax itself.** [Our patch](virtax-change/README.md) runs a machine while its memory is still
-arriving: a 2 GB machine wakes to its first command in **1.45 s instead of 11.87 s** (median, 15 and 3 wakes,
+arriving: a machine holding 2 GB in memory wakes to its first command in **1.45 s instead of 11.87 s** (median, 15 and 3 wakes,
 [run](virtax-change/results/run51868195856.txt)). It does not speed up the forks above on one server.
 
 **Found on the way:** copies of one point draw the same OpenSSL (`RAND_bytes`) and Python `random` values; only the
