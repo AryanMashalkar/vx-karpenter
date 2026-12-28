@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	certificatesv1 "k8s.io/api/certificates/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -106,6 +107,47 @@ func TestMetricsAreReadWithTheRightToReadMetrics(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != want {
 			t.Fatalf("%s: %d, want %d", request, w.Code, want)
+		}
+	}
+}
+
+// metrics-server says who it is with its service account's token, not with a certificate. A token opens the metrics
+// and nothing else.
+func TestATokenOpensTheMetricsAndNothingElse(t *testing.T) {
+	k := fake.NewClientset()
+	k.PrependReactor("create", "tokenreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		review := a.(k8stesting.CreateAction).GetObject().(*authenticationv1.TokenReview)
+		if review.Spec.Token == "good" {
+			review.Status.Authenticated = true
+			review.Status.User = authenticationv1.UserInfo{Username: "system:serviceaccount:kube-system:metrics-server"}
+		}
+		return true, review, nil
+	})
+	k.PrependReactor("create", "subjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		review := a.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview)
+		review.Status.Allowed = review.Spec.User == "system:serviceaccount:kube-system:metrics-server"
+		return true, review, nil
+	})
+	h := Authorize(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), k, "virtax")
+	for _, c := range []struct {
+		path, token string
+		want        int
+	}{
+		{"/metrics/resource", "good", 200},
+		{"/metrics/resource", "bad", 401},
+		{"/metrics/resource", "", 401},
+		{"/containerLogs/a/b/c", "good", 401},
+		{"/exec/a/b/c", "good", 401},
+	} {
+		r := httptest.NewRequest("GET", c.path, nil)
+		r.TLS = &tls.ConnectionState{}
+		if c.token != "" {
+			r.Header.Set("Authorization", "Bearer "+c.token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != c.want {
+			t.Fatalf("%s with %q: %d, want %d", c.path, c.token, w.Code, c.want)
 		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -27,18 +28,37 @@ import (
 // against the cluster's CA, names the user, and a SubjectAccessReview says what that user may do, as for a kubelet.
 func Authorize(next http.Handler, client kubernetes.Interface, node string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+		// As a kubelet does: reading metrics takes the right to read metrics, anything else the right to the node.
+		metrics := r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == "/metrics/resource"
+		var name string
+		var groups []string
+		switch token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); {
+		case r.TLS != nil && len(r.TLS.VerifiedChains) > 0:
+			user := r.TLS.VerifiedChains[0][0].Subject
+			name, groups = user.CommonName, user.Organization
+		// metrics-server has a service account's token and no certificate. A token is good for the metrics only.
+		case metrics && bearer:
+			review, err := client.AuthenticationV1().TokenReviews().Create(r.Context(),
+				&authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token}}, metav1.CreateOptions{})
+			if err != nil {
+				http.Error(w, "asking who this is: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			if !review.Status.Authenticated {
+				http.Error(w, "the token is not of this cluster", http.StatusUnauthorized)
+				return
+			}
+			name, groups = review.Status.User.Username, review.Status.User.Groups
+		default:
 			http.Error(w, "a client certificate of the cluster is needed", http.StatusUnauthorized)
 			return
 		}
-		user := r.TLS.VerifiedChains[0][0].Subject
-		// As a kubelet does: reading metrics takes the right to read metrics, anything else the right to the node.
 		verb, part := "create", "proxy"
-		if r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == "/metrics/resource" {
+		if metrics {
 			verb, part = "get", "metrics"
 		}
 		review, err := client.AuthorizationV1().SubjectAccessReviews().Create(r.Context(), &authorizationv1.SubjectAccessReview{
-			Spec: authorizationv1.SubjectAccessReviewSpec{User: user.CommonName, Groups: user.Organization,
+			Spec: authorizationv1.SubjectAccessReviewSpec{User: name, Groups: groups,
 				ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: verb, Resource: "nodes", Subresource: part, Name: node}},
 		}, metav1.CreateOptions{})
 		if err != nil {
@@ -46,7 +66,7 @@ func Authorize(next http.Handler, client kubernetes.Interface, node string) http
 			return
 		}
 		if !review.Status.Allowed {
-			http.Error(w, user.CommonName+" may not use this node", http.StatusForbidden)
+			http.Error(w, name+" may not use this node", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)

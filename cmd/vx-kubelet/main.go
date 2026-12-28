@@ -299,7 +299,7 @@ func serve(ctx context.Context, client kubernetes.Interface, name string, ip net
 		c.HTTPListenAddr = fmt.Sprintf(":%d", port)
 		c.Handler = kubelet.Authorize(mux, client, name)
 		c.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}, ClientCAs: callers,
-			ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS12}
+			ClientAuth: tls.VerifyClientCertIfGiven, MinVersion: tls.VersionTLS12}
 		return nil
 	}}, nil
 }
