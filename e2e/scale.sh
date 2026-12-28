@@ -35,6 +35,9 @@ sed 's|ghcr.io/aryanmashalkar/vx-kubelet:latest|docker.io/library/vx-kubelet:dev
 diagnose() {
   set +e
   echo "=== DIAGNOSTICS"
+  echo "--- metrics"
+  kubectl logs -n kube-system deploy/metrics-server --tail=40
+  kubectl get --raw /api/v1/nodes/virtax/proxy/metrics/resource | head -40
   kubectl get pods -A -o wide
   kubectl get events --sort-by=.lastTimestamp | tail -40
   kubectl describe pods -l app=warm | tail -60

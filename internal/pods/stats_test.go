@@ -42,13 +42,14 @@ func TestPodsReportTheCPUAndMemoryTheirMachinesUse(t *testing.T) {
 	f.states = []virtax.State{{Name: "default-web-0b1c2d3e", Running: true, Address: "10.1.0.5"}}
 	p.Sync(ctx)
 
-	// A copy's counter begins where its parent's was, so what is reported counts from the first reading.
+	// A copy's counter begins where its parent's was, so what is reported counts from the first reading. It is never
+	// zero: metrics-server throws a zero away.
 	first, err := p.GetMetricsResource(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cpu := metric(first, "container_cpu_usage_seconds_total")
-	if len(cpu) != 1 || cpu[0].GetCounter().GetValue() != 0 || cpu[0].GetTimestampMs() == 0 {
+	if len(cpu) != 1 || cpu[0].GetCounter().GetValue() != 0.01 || cpu[0].GetTimestampMs() == 0 {
 		t.Fatalf("first: %v", cpu)
 	}
 	labels := map[string]string{}
@@ -61,10 +62,10 @@ func TestPodsReportTheCPUAndMemoryTheirMachinesUse(t *testing.T) {
 
 	m.ticks += 250 // 2.5 s of CPU
 	second, _ := p.GetMetricsResource(ctx)
-	if v := metric(second, "container_cpu_usage_seconds_total")[0].GetCounter().GetValue(); v != 2.5 {
+	if v := metric(second, "container_cpu_usage_seconds_total")[0].GetCounter().GetValue(); v != 2.51 {
 		t.Fatalf("cpu seconds: %v", v)
 	}
-	if v := metric(second, "pod_cpu_usage_seconds_total")[0].GetCounter().GetValue(); v != 2.5 {
+	if v := metric(second, "pod_cpu_usage_seconds_total")[0].GetCounter().GetValue(); v != 2.51 {
 		t.Fatalf("pod cpu seconds: %v", v)
 	}
 	if v := metric(second, "container_memory_working_set_bytes")[0].GetGauge().GetValue(); v != 400*1024 {

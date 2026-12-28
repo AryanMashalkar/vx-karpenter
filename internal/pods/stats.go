@@ -71,7 +71,7 @@ func (p *Provider) measure(ctx context.Context) []usage {
 				first, p.ticks[pod.UID] = ticks, ticks
 			}
 			p.mu.Unlock()
-			read[i] = &usage{pod: pod, seconds: float64(ticks-first) / 100, bytes: float64(used)}
+			read[i] = &usage{pod: pod, seconds: float64(ticks-first+1) / 100, bytes: float64(used)}
 		}()
 	}
 	wait.Wait()
