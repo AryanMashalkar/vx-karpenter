@@ -1,0 +1,8 @@
+# e2e/scale.sh, GitHub Actions run 52300416262, 28 December 2026, commit cfa3b7b. One server, one run each.
+forked: idle, 91m CPU, 313Mi
+forked: the autoscaler asked for more replicas 15.50 s after the load began
+forked: an added replica was Ready 1.21 s after that
+cold: idle, 2m CPU, 315Mi
+cold: the autoscaler asked for more replicas 15.40 s after the load began
+cold: an added replica was Ready 52.12 s after that
+PASSED

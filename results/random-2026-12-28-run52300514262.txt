@@ -1,0 +1,12 @@
+# e2e/random.sh, GitHub Actions run 52300514262, 28 December 2026, commit 09f5191. One server, 4 copies of one point.
+virtax vx 0.1.25, built from b04059eb6d59dd6b3a74f2d1f6763a46e4064843.; 7.0.0-1024-azure; 2026-12-28T13:05:52Z
+copy 1: kernel reseeded for a VM fork 1 times
+copy 2: kernel reseeded for a VM fork 1 times
+copy 3: kernel reseeded for a VM fork 1 times
+copy 4: kernel reseeded for a VM fork 1 times
+First draw in each of 4 copies of one point:
+kernel, os.urandom: 4 different values (f9d2c7e2cd3fc47d f14a354d9ec05190 46a94f43a5f66c0d e980594bf2878d0e )
+uuid4: 4 different values (ae2b025cf22d4efa 8e3c89de362f42bd a4f343e3f84d418e dc243cf4b0964fa3 )
+OpenSSL, ssl.RAND_bytes: 1 different values (10701667a9cf071c 10701667a9cf071c 10701667a9cf071c 10701667a9cf071c )
+Python random module: 1 different values (0.785339493469 0.785339493469 0.785339493469 0.785339493469 )
+kernel boot_id: 1 different values (5b47e2e5-42f3-4ec2-880b-bc3994bb226c 5b47e2e5-42f3-4ec2-880b-bc3994bb226c 5b47e2e5-42f3-4ec2-880b-bc3994bb226c 5b47e2e5-42f3-4ec2-880b-bc3994bb226c )
